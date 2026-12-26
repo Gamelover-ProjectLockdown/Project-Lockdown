@@ -1,0 +1,37 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><title>강인도·충격 수치 실험실</title>
+<style>body{font:16px/1.6 system-ui;background:#12191c;color:#e7eded;max-width:1200px;margin:30px auto;padding:20px}select,input,button{font:inherit;padding:6px;background:#263338;color:inherit;border:1px solid #647579;margin:4px}input{width:90px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:7px;border:1px solid #425258;text-align:right}th:first-child,td:first-child{text-align:left}pre{white-space:pre-wrap;background:#202c30;padding:16px}a{color:#efc374}details{margin:15px 0}label{display:inline-block;margin:5px}h1{font-size:26px}</style>
+<h1>강인도·충격 시스템 수치 실험실</h1>
+<p>게임과 같은 계산기를 사용합니다. 이 창의 실험은 게임 속 체력이나 설정에 영향을 주지 않습니다. 수치는 게임 밸런스용 초안입니다.</p>
+<a href="project_lockdown_system_test.html">시스템 테스트룸</a> · <a href="system-test-checklist.md">상세 검증 체크리스트</a>
+<p><label>대상 <select id="profile"></select></label><label>탄종 <select id="ammo"></select></label><label>총기 <select id="weapon"></select></label><label>부위 <select id="region"><option value="body">몸통</option><option value="head">머리</option><option value="arm">팔</option></select></label><label><input id="equipped" type="checkbox" checked>방어구</label></p>
+<p>직접 입력: 관통 <input id="p" type="number" min="0" step="any"> 일반 <input id="n" type="number" min="0" step="any"> 타박 <input id="b" type="number" min="0" step="any"></p>
+<p><label>총기 보정 분배 펠릿 수 <input id="pellets" type="number" min="1" max="64" value="1"></label> 1회 피격 = 펠릿 하나. 동일 시각 산탄은 간격 0으로 반복하세요.</p>
+<p>발사 간격(초) <input id="interval" type="number" value="0.1" min="0" step="0.05"> 반복 횟수 <input id="count" type="number" value="5" min="1" max="1000"></p>
+<button id="reset">대상 초기화</button><button id="hit">1회 피격</button><button id="burst">반복 피격</button><button id="wait">1초 경과</button><button id="break">방어구 파괴 상태</button>
+<pre id="status"></pre><pre id="log" style="max-height:400px;overflow:auto"></pre>
+<details><summary>시험용 경직 설정 변경 (이 창에만 적용)</summary><label>짧은 경직 <input id="shortStun" type="number" value="0.6" step="0.1" min="0"></label><label>강한 경직 <input id="longStun" type="number" value="2" step="0.1" min="0"></label><label>종료 후 면역 <input id="immunity" type="number" value="0.5" step="0.1" min="0"></label><label>머리 충격 배율 <input id="headImpact" type="number" value="1.5" step="0.1" min="0"></label></details>
+<details><summary>탄종 × 총기 × 대상 × 부위 × 방어구 상태 전체 표 / CSV</summary><p>기본 탄종만 504행, 총기 보정 조합 포함 5,040행. 비호환 총기·탄종은 가상 계산이라고 표시합니다. 각 행은 새 대상의 첫 피격입니다. 산탄은 위 펠릿 수로 보정을 나눕니다.</p><label><input id="allWeapons" type="checkbox">총기 보정 모든 조합 포함</label><button id="matrix">전체 표 생성</button><button id="csv">CSV 내려받기</button><div id="table" style="overflow:auto;max-height:65vh"></div></details>
+<script src="system-combat.js"></script><script>
+const C=SystemCombat,$=id=>document.getElementById(id);let state,time,hp,logs=[];
+for(const key of Object.keys(C.profiles))$('profile').add(new Option(key,key));
+for(const key of Object.keys(C.ammo))$('ammo').add(new Option(key,key));
+$('weapon').add(new Option('보정 없음',''));for(const key of Object.keys(C.bonuses))$('weapon').add(new Option(key,key));
+function values(){return ['p','n','b'].map(k=>Math.max(0,Number($(k).value)||0));}
+function load(){C.payload($('ammo').value,$('weapon').value,Math.min(64,Math.max(1,Number($('pellets').value)||1))).forEach((v,i)=>$( ['p','n','b'][i]).value=v);}
+function show(){C.recover(state,time);$('status').textContent=`시각 ${time.toFixed(2)}초 / HP ${hp.toFixed(2)}\n충격 ${state.impact.toFixed(2)}/${state.profile.limit} · 경직 남음 ${Math.max(0,state.disabledUntil-time).toFixed(2)}초 · 면역 남음 ${Math.max(0,state.immuneUntil-time).toFixed(2)}초\n방어구 몸통 ${state.vest?.hp??'없음'} / 머리 ${state.helmet?.hp??'없음'}`;$('log').textContent=logs.slice(-60).join('\n');}
+function reset(){state=C.create($('profile').value,$('equipped').checked);time=0;hp=state.profile.hp;logs=[];show();}
+function hit(){if(hp<=0){logs.push('사망: 추가 누적 없음');return;}const r=C.hit(state,values(),$('region').value,time);hp=Math.max(0,hp-r.damage);logs.push(`${time.toFixed(2)}s 방어 ${r.defense}, 강인도 ${r.toughness}: (${r.penetration}+${r.normal}+${r.blunt})×${r.multiplier} = ${r.damage.toFixed(2)} / 충격 +${r.impact.toFixed(2)} → ${r.accumulated.toFixed(2)} / 경직 ${r.stun}s / 장비 ${r.armorBefore}→${r.armorAfter}`);}
+$('ammo').onchange=$('weapon').onchange=$('pellets').onchange=load;$('profile').onchange=$('equipped').onchange=reset;$('reset').onclick=reset;
+$('hit').onclick=()=>{hit();time+=Math.max(0,Number($('interval').value)||0);show();};
+$('burst').onclick=()=>{for(let i=0;i<Math.min(1000,Math.max(1,Number($('count').value)||1));i++){hit();time+=Math.max(0,Number($('interval').value)||0);}show();};
+$('wait').onclick=()=>{time++;show();};$('break').onclick=()=>{for(const g of [state.vest,state.helmet])if(g)g.hp=0;show();};
+for(const k of ['shortStun','longStun','immunity','headImpact'])$(k).onchange=()=>C.tuning[k]=Math.max(0,Number($(k).value)||0);
+const headers=['대상','탄종','총기','호환','부위','장비','방어','강인도','피해','충격','경직','장비 피격 전','장비 피격 후'];
+function matrix(){const rows=[];for(const id of Object.keys(C.profiles))for(const a of Object.keys(C.ammo))for(const region of ['body','head','arm'])for(const gear of ['없음','정상','파괴'])for(const w of $('allWeapons').checked?['',...Object.keys(C.bonuses)]:['']){
+ const s=C.create(id,gear!=='없음');if(gear==='파괴')for(const g of [s.vest,s.helmet])if(g)g.hp=0;
+ const r=C.hit(s,C.payload(a,w,Math.min(64,Math.max(1,Number($('pellets').value)||1))),region,0);
+ rows.push([id,a,w||'기본',!w?'탄종 기본':C.compatibleAmmo[w].includes(a)?'호환':'가상 비호환',region,gear,r.defense,r.toughness,r.damage,r.impact,r.stun,r.armorBefore??'없음',r.armorAfter??'없음']);
+ }return rows;}
+$('matrix').onclick=()=>{const rows=matrix();$('table').innerHTML=`<p>${rows.length}개 결과</p><table><thead><tr>${headers.map(x=>'<th>'+x+'</th>').join('')}</tr></thead><tbody>${rows.map(r=>'<tr>'+r.map(v=>'<td>'+(typeof v==='number'?Number(v.toFixed(4)):v)+'</td>').join('')+'</tr>').join('')}</tbody></table>`;};
+$('csv').onclick=()=>{const data=[headers,...matrix()].map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n');const url=URL.createObjectURL(new Blob(['\uFEFF'+data],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='system-combat-matrix.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};load();reset();
+</script></html>
