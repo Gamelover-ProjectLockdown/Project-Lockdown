@@ -17148,7 +17148,7 @@ function sweptBladeContactForActor(blade,previous,radius,target,minAlong=0,maxAl
     for(let s=Math.ceil(segments*minAlong);s<=Math.floor(segments*maxAlong);s++){
       const point=lerpPoint(base,tip,s/segments);
       if(circleTouchesMeleeActorSprite(point.x,point.y,radius,target))return{
-        target,point,along:s/segments,contactBlade:{base:{...base},tip:{...tip}}
+        target,point,along:s/segments,part:t/steps,contactBlade:{base:{...base},tip:{...tip}}
       };
     }
   }
@@ -17237,18 +17237,24 @@ function enemySwordHeadshot(enemy,target,state,phase,blade,previous){
   if(enemy.customEnemy)return !target.sprinting;
   return phase<=.40&&swordSweepHitsHead(target,blade,previous);
 }
+function enemySwordCleaveTargets(enemy){
+  if(teamSandbox.active)return enemy.battleTeam==='blue'?simulationEnemies:
+    squadAllies.filter(actor=>actor.customCompanion);
+  return enemy.customCompanion?simulationEnemies:[player,...squadAllies];
+}
 function updateCustomEnemyMelee(enemy,dt,target,sees){
   updateCompanionMelee(enemy,dt,target,sees);
-  if(!target||target.hp<=0||!sees)return false;
   const knife=enemy.loadout.melee==='knife';
   const state=knife?enemy.knifeRig:enemy.swordRig;
   const active=knife?state.attack==='combo':!!state.attack;
-  if(!active){enemy.customMeleeHitDone=false;enemy.customMeleeAttackKey=null;enemy.customMeleeProgress=0;enemy.customMeleePreviousBlade=null;enemy.customMeleePreviousPose=null;enemy.customMeleePendingHead=null;return false;}
+  if(!active){enemy.customMeleeHitDone=false;enemy.customMeleeAttackKey=null;enemy.customMeleeProgress=0;enemy.customMeleePreviousBlade=null;enemy.customMeleePreviousPose=null;enemy.customMeleePendingHead=null;enemy.customMeleeHitTargets=null;return false;}
+  // A sword already in motion finishes its sweep even if its first target dies.
+  if((!target||target.hp<=0||!sees)&&knife)return false;
   if(!knife&&state.rebound){enemy.customMeleeHitDone=true;return true;}
   const progress=clamp((state.elapsed||0)/Math.max(.001,state.duration||1),0,1);
   const key=knife?`knife-${state.comboStep||1}`:`sword-${enemy.loadout.melee}`;
   if(enemy.customMeleeAttackKey!==key||progress<(enemy.customMeleeProgress||0)){
-    enemy.customMeleeAttackKey=key;enemy.customMeleeHitDone=false;enemy.customMeleePreviousBlade=null;enemy.customMeleePreviousPose=null;enemy.customMeleePendingHead=null;
+    enemy.customMeleeAttackKey=key;enemy.customMeleeHitDone=false;enemy.customMeleePreviousBlade=null;enemy.customMeleePreviousPose=null;enemy.customMeleePendingHead=null;enemy.customMeleeHitTargets=new Set();
   }
   enemy.customMeleeProgress=progress;
   if(!knife){
@@ -17262,7 +17268,8 @@ function updateCustomEnemyMelee(enemy,dt,target,sees){
     enemy.customMeleePreviousBlade=sample.blade;
     enemy.customMeleePreviousPose=sample.pose;
     if(enemy.customMeleeHitDone||sample.phase<.055)return true;
-    const guardBaseDamage=target===player?actorSwordDamagePayload(enemy,enemy.loadout.melee,0,1,target,false)
+    if(!enemy.customMeleeHitTargets)enemy.customMeleeHitTargets=new Set();
+    const guardBaseDamage=player.hp>0?actorSwordDamagePayload(enemy,enemy.loadout.melee,0,1,player,false)
       .reduce((sum,value)=>sum+value,0):0;
     let partialGuardContact=null,partialGuardPose=null,guardHitMultiplier=1;
     if(target===player){
@@ -17283,48 +17290,69 @@ function updateCustomEnemyMelee(enemy,dt,target,sees){
         }
       }
     }
-    const contact=partialGuardContact||(sample.phase>.40?enemy.customMeleePendingHead:
-      sweptBladeContactForActor(sample.blade,previous,LONGSWORD_BLADE_HIT_RADIUS,target,LONGSWORD_BLADE_START));
-    if(!contact)return true;
-    const headshot=enemySwordHeadshot(enemy,target,state,sample.phase,sample.blade,previous);
-    if(!enemy.customEnemy&&state.headTarget===target&&!headshot&&sample.phase<=.40){
-      enemy.customMeleePendingHead=contact;return true;
-    }
-    enemy.customMeleeHitDone=true;
-    const payload=actorSwordDamagePayload(enemy,enemy.loadout.melee,sample.charge,sample.rush,target,headshot);
-    const travelAngle=previous?Math.atan2(sample.blade.tip.y-previous.tip.y,sample.blade.tip.x-previous.tip.x):enemy.bodyAngle;
-    if(target===player&&!partialGuardContact){
-      const outcome=playerMeleeGuardOutcome(travelAngle,enemy,guardBaseDamage,enemy.loadout.melee);
-      if(outcome){
-        if(outcome==='partial'||outcome==='weakParry')guardHitMultiplier=meleeGuardDamageMultiplier(outcome);
-        else{
-          if(outcome==='block')stopEnemySwordAtGuard(enemy,sample.pose);
-          else enemy.customMeleeHitDone=true;
-          return true;
+    const contacts=[];
+    if(sample.phase<=.40){
+      const bounds={left:Math.min(sample.blade.base.x,sample.blade.tip.x,previous?.base.x??sample.blade.base.x,previous?.tip.x??sample.blade.tip.x)-42,
+        right:Math.max(sample.blade.base.x,sample.blade.tip.x,previous?.base.x??sample.blade.base.x,previous?.tip.x??sample.blade.tip.x)+42,
+        top:Math.min(sample.blade.base.y,sample.blade.tip.y,previous?.base.y??sample.blade.base.y,previous?.tip.y??sample.blade.tip.y)-42,
+        bottom:Math.max(sample.blade.base.y,sample.blade.tip.y,previous?.base.y??sample.blade.base.y,previous?.tip.y??sample.blade.tip.y)+42};
+      for(const victim of enemySwordCleaveTargets(enemy)){
+        if(victim===enemy||victim.hp<=0||enemy.customMeleeHitTargets.has(victim)||
+          victim.x<bounds.left||victim.x>bounds.right||victim.y<bounds.top||victim.y>bounds.bottom)continue;
+        const contact=victim===player&&partialGuardContact?{...partialGuardContact,target:victim,part:0}:
+          sweptBladeContactForActor(sample.blade,previous,LONGSWORD_BLADE_HIT_RADIUS,victim,LONGSWORD_BLADE_START);
+        if(contact)contacts.push(contact);
+      }
+    }else if(enemy.customMeleePendingHead)contacts.push(enemy.customMeleePendingHead);
+    contacts.sort((a,b)=>(a.part??0)-(b.part??0)||a.along-b.along);
+    for(const contact of contacts){
+      const victim=contact.target;
+      if(victim.hp<=0||enemy.customMeleeHitTargets.has(victim))continue;
+      const headshot=state.headTarget===victim?
+        enemySwordHeadshot(enemy,victim,state,sample.phase,sample.blade,previous):
+        sample.phase<=.40&&swordSweepHitsHead(victim,sample.blade,previous);
+      if(!enemy.customEnemy&&state.headTarget===victim&&!headshot&&sample.phase<=.40){
+        enemy.customMeleePendingHead=contact;continue;
+      }
+      enemy.customMeleeHitTargets.add(victim);
+      if(enemy.customMeleePendingHead?.target===victim)enemy.customMeleePendingHead=null;
+      const payload=actorSwordDamagePayload(enemy,enemy.loadout.melee,sample.charge,sample.rush,victim,headshot);
+      const travelAngle=previous?Math.atan2(sample.blade.tip.y-previous.tip.y,sample.blade.tip.x-previous.tip.x):enemy.bodyAngle;
+      let hitMultiplier=victim===player?guardHitMultiplier:1;
+      if(victim===player&&!partialGuardContact){
+        const outcome=playerMeleeGuardOutcome(travelAngle,enemy,guardBaseDamage,enemy.loadout.melee);
+        if(outcome){
+          if(outcome==='partial'||outcome==='weakParry')hitMultiplier=meleeGuardDamageMultiplier(outcome);
+          else{
+            if(outcome==='block')stopEnemySwordAtGuard(enemy,sample.pose);
+            else enemy.customMeleeHitDone=true;
+            return true;
+          }
         }
       }
-    }
-    const resolved=systemDirectHit(target,payload,headshot?'head':'body',travelAngle,{headMultiplier:2+sample.charge});
-    const damage=Math.max(0,resolved?.damage||0)*guardHitMultiplier;
-    if(damage>0){
-      if(target===player)damagePlayer(damage,travelAngle,contact.point.x,contact.point.y,
-        'melee',enemy,true,headshot?'decapitate':'split',guardHitMultiplier<1);
-      else if(target.isAlly)damageAlly(target,damage,travelAngle,enemy,true);
-      else withGuardWeaponContext(enemy,()=>damageMeleeDummy(damage,travelAngle,contact.point.x,contact.point.y,
-        target.hp<=damage?60:28+sample.charge*24,'bladeHeavy',target,null,headshot,true));
-      if(target.hp>0){
-        target.pushVelocityX=(target.pushVelocityX||0)+Math.cos(travelAngle)*(42+sample.charge*24);
-        target.pushVelocityY=(target.pushVelocityY||0)+Math.sin(travelAngle)*(42+sample.charge*24);
-        if(contact.along<.82){enemy.swordRig.rebound=sample.pose;
-          enemy.swordRig.elapsed=0;enemy.swordRig.duration=.32;enemy.swordRig.hitDone=true;}
-      }else if(target!==player){
-        withGuardWeaponContext(enemy,()=>stainLongswordCleaveContact(target,contact.contactBlade,travelAngle));
+      const resolved=systemDirectHit(victim,payload,headshot?'head':'body',travelAngle,{headMultiplier:2+sample.charge});
+      const damage=Math.max(0,resolved?.damage||0)*hitMultiplier;
+      if(damage>0){
+        if(victim===player)damagePlayer(damage,travelAngle,contact.point.x,contact.point.y,
+          'melee',enemy,true,headshot?'decapitate':'split',hitMultiplier<1);
+        else if(victim.isAlly)damageAlly(victim,damage,travelAngle,enemy,true,headshot);
+        else withGuardWeaponContext(enemy,()=>damageMeleeDummy(damage,travelAngle,contact.point.x,contact.point.y,
+          victim.hp<=damage?60:28+sample.charge*24,'bladeHeavy',victim,null,headshot,true));
+        if(victim.hp>0){
+          victim.pushVelocityX=(victim.pushVelocityX||0)+Math.cos(travelAngle)*(42+sample.charge*24);
+          victim.pushVelocityY=(victim.pushVelocityY||0)+Math.sin(travelAngle)*(42+sample.charge*24);
+          if(contact.along<.82){enemy.swordRig.rebound=sample.pose;
+            enemy.swordRig.elapsed=0;enemy.swordRig.duration=.32;enemy.swordRig.hitDone=true;
+            return true;}
+        }else if(victim!==player){
+          withGuardWeaponContext(enemy,()=>stainLongswordCleaveContact(victim,contact.contactBlade,travelAngle));
+        }
+        markBloodAtHit(victim,contact.point.x,contact.point.y,2.4,travelAngle,'#5a0d12');
+        addSurfaceBloodMark(state,'blade',clamp(contact.along*longswordBladeLength(),1.2,longswordBladeLength()-1),
+          (Math.random()-.5)*1.4,2.2+sample.charge*.6,0,'#5f0e13',victim.hp<=0);
       }
-      markBloodAtHit(target,contact.point.x,contact.point.y,2.4,travelAngle,'#5a0d12');
-      addSurfaceBloodMark(state,'blade',clamp(contact.along*longswordBladeLength(),1.2,longswordBladeLength()-1),
-        (Math.random()-.5)*1.4,2.2+sample.charge*.6,0,'#5f0e13',target.hp<=0);
+      if(victim===player&&partialGuardContact){stopEnemySwordAtGuard(enemy,partialGuardPose);return true;}
     }
-    if(partialGuardContact)stopEnemySwordAtGuard(enemy,partialGuardPose);
     return true;
   }
   if(knife&&target===player&&!enemy.customMeleeHitDone&&progress>=.20&&progress<=.69){
