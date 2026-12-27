@@ -825,7 +825,7 @@ let W=960,H=540,GAME_VIEW_SIZE=H,GAME_VIEW_LEFT=(W-H)/2;
 const RENDER_SCALE=(canvas.width||960)/960;
 function resizeGameViewport(){
   const width=window.innerWidth||960,height=window.innerHeight||540;
-  H=540;W=H*width/height;
+  H=540;W=Math.max(1,H*width/height);
   GAME_VIEW_SIZE=Math.min(H,Math.max(100,W-120));
   GAME_VIEW_LEFT=(W-GAME_VIEW_SIZE)/2;
   const pixelW=Math.max(1,Math.round(W*RENDER_SCALE)),pixelH=Math.max(1,Math.round(H*RENDER_SCALE));
