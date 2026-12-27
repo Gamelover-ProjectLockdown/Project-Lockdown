@@ -24615,12 +24615,16 @@ function simulationEnemyCanSeePlayer(enemy,target=enemy.combatTarget||player,tra
   const dx=target.x-enemy.x,dy=target.y-enemy.y;
   const distance=Math.hypot(dx,dy);
   const angle=Math.atan2(dy,dx);
-  if(distance>Math.max(trackingRange,simulationEnemySightReach(angle,enemy)))return false;
+  // Team battles use the current equipment's aimed reach as a circular base sight radius.
+  const sightReach=teamSandbox.active
+    ?simulationEnemySightReach(0,enemy,1)
+    :simulationEnemySightReach(angle,enemy);
+  if(distance>(teamSandbox.active?sightReach:Math.max(trackingRange,sightReach)))return false;
   if(lineBlocked(enemy.x,enemy.y,target.x,target.y))return false;
   // 바로 등 뒤까지 파고든 상대는 좁은 정면 시야 밖이어도 움직임/기척으로 알아챈다.
   // 벽과 다른 인물에 가려진 경우까지 투시하는 감지는 아니다.
   // Hearing/memory remain separate from the shared 180-degree visual cone.
-  if(Math.abs(normAngle(angle-enemy.angle))>Math.PI/2)return false;
+  if(!teamSandbox.active&&Math.abs(normAngle(angle-enemy.angle))>Math.PI/2)return false;
   if(distance<.001)return true;
   const ux=dx/distance,uy=dy/distance;
   for(const subject of combatSubjectsAlongSegment(enemy.x,enemy.y,target.x,target.y,SUBJECT_OCCLUDER_RADIUS+4)){
