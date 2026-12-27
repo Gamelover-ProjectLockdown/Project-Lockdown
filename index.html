@@ -27484,8 +27484,15 @@ let gameCanvasContextLost=false;
 const frameFailureNotice=document.createElement('div');
 frameFailureNotice.style.cssText='position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:150;max-width:min(640px,90vw);padding:18px 22px;background:#111b1e;color:#f1e4bc;border:1px solid #a99a69;font:14px/1.5 monospace;white-space:pre-wrap;pointer-events:none;display:none';
 document.getElementById('wrap').appendChild(frameFailureNotice);
+function advanceGameFrame(elapsed){
+  // Catch up ordinary slow frames without feeding a large unstable step into arm/recoil springs.
+  // Bound long tab suspensions so returning to the game cannot simulate seconds of unseen combat.
+  const duration=Math.min(.1,Math.max(0,elapsed));
+  const steps=Math.max(1,Math.ceil(duration/(1/60)));
+  for(let i=0;i<steps;i++)update(duration/steps);
+}
 function loop(now){
-  const dt=Math.min(.033,(now-last)/1000);
+  const dt=Math.max(0,(now-last)/1000);
   last=now;
   // Keep the animation clock alive if one unusual actor state fails for a frame.
   // Scheduling only after update/render made a single exception freeze the game.
@@ -27498,7 +27505,7 @@ function loop(now){
     document.getElementById('spriteRoomButton').hidden=gameStarted||spriteRoom.open;
     if(spriteRoom.open){framePhase='스프라이트 보기';renderSpriteRoom();}
     else{
-      framePhase='게임 진행 계산';update(dt);
+      framePhase='게임 진행 계산';advanceGameFrame(dt);
       framePhase='화면 그리기';render();
     }
     consecutiveFrameFailures=0;
