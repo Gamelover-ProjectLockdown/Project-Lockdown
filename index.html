@@ -16805,16 +16805,36 @@ function syncPlacedTeamActors(){
     placedTeamActors.set(spec,actor);
   });
 }
-function placeTeamUnit(team,x,y,spec=simulationSpecification()){
+const TEAM_UNIT_PLACEMENT_RADIUS=16;
+function teamUnitTouchesObject(x,y,object,radius=TEAM_UNIT_PLACEMENT_RADIUS){
+  const nearestX=clamp(x,object.x,object.x+object.w);
+  const nearestY=clamp(y,object.y,object.y+object.h);
+  return (x-nearestX)**2+(y-nearestY)**2<radius**2;
+}
+function teamUnitPlacementClear(x,y,ignoreUnit=null){
+  if(x<36||x>TEAM_FIELD_W-36||y<36||y>TEAM_FIELD_H-36)return false;
+  if(teamSandbox.objects.some(object=>teamUnitTouchesObject(x,y,object)))return false;
+  return ![...teamBattleRoster.blue,...teamBattleRoster.red].some(unit=>
+    unit!==ignoreUnit&&(unit.x-x)**2+(unit.y-y)**2<30**2);
+}
+function teamObjectPlacementClear(object,ignoreObject=null){
+  if(object.x<0||object.y<0||object.x+object.w>TEAM_FIELD_W||object.y+object.h>TEAM_FIELD_H)return false;
+  if(teamSandbox.objects.some(other=>other!==ignoreObject&&
+    object.x<other.x+other.w&&object.x+object.w>other.x&&
+    object.y<other.y+other.h&&object.y+object.h>other.y))return false;
+  return ![...teamBattleRoster.blue,...teamBattleRoster.red].some(unit=>
+    teamUnitTouchesObject(unit.x,unit.y,object));
+}
+function placeTeamUnit(team,x,y,spec=simulationSpecification(),deferSync=false){
   const list=teamBattleRoster[team];
   if(!list)return false;
   if(!teamHasBudget(team,teamUnitCost(spec))){teamBudgetBlocked=team;return false;}
   teamBudgetBlocked=null;
   x=clamp(x,36,TEAM_FIELD_W-36);
   y=clamp(y,36,TEAM_FIELD_H-36);
-  if([...teamBattleRoster.blue,...teamBattleRoster.red].some(unit=>Math.hypot(unit.x-x,unit.y-y)<30))return false;
+  if(!teamUnitPlacementClear(x,y))return false;
   list.push({...spec,x,y});
-  if(teamSandbox.active&&teamSandbox.editing){syncPlacedTeamActors();refreshTeamMenu();}
+  if(!deferSync&&teamSandbox.active&&teamSandbox.editing){syncPlacedTeamActors();refreshTeamMenu();}
   return true;
 }
 function simulationSpecification(){
@@ -29285,15 +29305,22 @@ teamFieldCanvas.onpointerdown=event=>{
   if(object){draggingUnit={unit:object};teamFieldCanvas.setPointerCapture(event.pointerId);return;}
   if(teamSandbox.tool!=='unit'){
     const kind=teamSandbox.tool,w=kind==='wall'?220:kind==='table'?160:90,h=kind==='wall'?30:kind==='table'?70:90;
-    teamSandbox.objects.push({kind,x:clamp(pos.x-w/2,0,TEAM_FIELD_W-w),y:clamp(pos.y-h/2,0,TEAM_FIELD_H-h),w,h,visionTransparent:kind==='table',lowObstacle:kind==='table',armoryTable:kind==='table'});
+    const placed={kind,x:clamp(pos.x-w/2,0,TEAM_FIELD_W-w),y:clamp(pos.y-h/2,0,TEAM_FIELD_H-h),w,h,visionTransparent:kind==='table',lowObstacle:kind==='table',armoryTable:kind==='table'};
+    if(teamObjectPlacementClear(placed))teamSandbox.objects.push(placed);
   }else{teamFormToControl();placeTeamUnit(placingTeam,pos.x,pos.y,teamSandbox.slots[teamSandbox.selectedSlot]||simulationSpecification());}
   refreshTeamMenu();
 };
 teamFieldCanvas.onpointermove=event=>{
   if(!draggingUnit)return;
   const point=teamCanvasPoint(event),pos=fieldToWorld(point.x,point.y);
-  draggingUnit.unit.x=clamp(pos.x,36,TEAM_FIELD_W-(draggingUnit.unit.w||36));
-  draggingUnit.unit.y=clamp(pos.y,36,TEAM_FIELD_H-(draggingUnit.unit.h||36));
+  const item=draggingUnit.unit;
+  if(item.w){
+    const candidate={...item,x:clamp(pos.x,0,TEAM_FIELD_W-item.w),y:clamp(pos.y,0,TEAM_FIELD_H-item.h)};
+    if(teamObjectPlacementClear(candidate,item)){item.x=candidate.x;item.y=candidate.y;}
+  }else{
+    const x=clamp(pos.x,36,TEAM_FIELD_W-36),y=clamp(pos.y,36,TEAM_FIELD_H-36);
+    if(teamUnitPlacementClear(x,y,item)){item.x=x;item.y=y;}
+  }
   drawTeamField();
 };
 teamFieldCanvas.onpointerup=teamFieldCanvas.onpointercancel=()=>{draggingUnit=null;refreshTeamMenu();};
@@ -29428,7 +29455,19 @@ returnToPlacement.onclick=()=>{
   keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=false;});
 };
 battleBack.textContent='메인 메뉴';
-let fieldDrag=null;
+let fieldDrag=null,fieldPaint=null;
+function paintTeamUnits(from,to,team,spec){
+  const distance=Math.hypot(to.x-from.x,to.y-from.y);
+  const steps=Math.max(1,Math.ceil(distance/12));
+  let placed=0;
+  for(let i=1;i<=steps;i++){
+    const t=i/steps;
+    if(placeTeamUnit(team,from.x+(to.x-from.x)*t,from.y+(to.y-from.y)*t,spec,true))placed++;
+  }
+  if(placed)syncPlacedTeamActors();
+  if(placed||teamBudgetBlocked)refreshTeamMenu();
+  return placed;
+}
 function teamViewport(){
   const ratio=H/(window.innerHeight||540),top=58*ratio;
   return{x:0,y:top,w:Math.max(80,W-(sandboxEditor.hidden?0:310*ratio)),h:Math.max(80,H-top)};
@@ -29466,10 +29505,18 @@ for(const name of ['resize','fullscreenchange']){
   (name==='resize'?window:document).addEventListener(name,()=>{if(teamSandbox.active){resizeGameViewport();clampTeamCamera();}});
 }
 const fitTeamButton=document.createElement('button');fitTeamButton.textContent='맵 전체 보기';fitTeamButton.onclick=fitTeamField;battleBar.append(fitTeamButton);
-battleHint.textContent='  휠: 확대·축소 · WASD/방향키: 이동 · Shift: 빠르게';
+battleHint.textContent='  휠: 확대·축소 · WASD/방향키: 이동 · Shift: 빠르게 · Ctrl+드래그: 유닛 연속 배치';
 canvas.addEventListener('pointerdown',event=>{
   if(!teamSandbox.active||!teamSandbox.editing)return;
   event.preventDefault();event.stopImmediatePropagation();const p=sandboxPointerWorld(event);
+  if(event.button===0&&event.ctrlKey&&teamSandbox.tool==='unit'){
+    teamFormToControl();
+    fieldPaint={pointerId:event.pointerId,last:p,team:placingTeam,
+      spec:{...(teamSandbox.slots[teamSandbox.selectedSlot]||simulationSpecification())}};
+    canvas.setPointerCapture(event.pointerId);
+    paintTeamUnits(p,p,fieldPaint.team,fieldPaint.spec);
+    return;
+  }
   const unit=[...teamBattleRoster.blue,...teamBattleRoster.red].find(u=>Math.hypot(u.x-p.x,u.y-p.y)<18);
   const object=teamSandbox.objects.findLast(o=>p.x>=o.x&&p.x<=o.x+o.w&&p.y>=o.y&&p.y<=o.y+o.h);
   if(event.button===2){
@@ -29478,16 +29525,43 @@ canvas.addEventListener('pointerdown',event=>{
     syncPlacedTeamActors();
   }else if(unit||object){fieldDrag={item:unit||object,dx:p.x-(unit||object).x,dy:p.y-(unit||object).y};canvas.setPointerCapture(event.pointerId);}
   else if(teamSandbox.tool==='unit'){teamFormToControl();placeTeamUnit(placingTeam,p.x,p.y,teamSandbox.slots[teamSandbox.selectedSlot]||simulationSpecification());}
-  else{const kind=teamSandbox.tool,w=kind==='wall'?220:kind==='table'?160:90,h=kind==='wall'?30:kind==='table'?70:90;teamSandbox.objects.push({kind,x:clamp(p.x-w/2,0,TEAM_FIELD_W-w),y:clamp(p.y-h/2,0,TEAM_FIELD_H-h),w,h,lowObstacle:kind==='table',armoryTable:kind==='table',visionTransparent:kind==='table'});}
+  else{
+    const kind=teamSandbox.tool,w=kind==='wall'?220:kind==='table'?160:90,h=kind==='wall'?30:kind==='table'?70:90;
+    const placed={kind,x:clamp(p.x-w/2,0,TEAM_FIELD_W-w),y:clamp(p.y-h/2,0,TEAM_FIELD_H-h),w,h,
+      lowObstacle:kind==='table',armoryTable:kind==='table',visionTransparent:kind==='table'};
+    if(teamObjectPlacementClear(placed))teamSandbox.objects.push(placed);
+  }
   refreshTeamMenu();
 },true);
 canvas.addEventListener('pointermove',event=>{
-  if(!teamSandbox.active||!teamSandbox.editing||!fieldDrag)return;
+  if(!teamSandbox.active||!teamSandbox.editing)return;
+  if(fieldPaint){
+    if(fieldPaint.pointerId!==event.pointerId)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    if(!event.ctrlKey||!(event.buttons&1)){fieldPaint=null;return;}
+    const p=sandboxPointerWorld(event);
+    paintTeamUnits(fieldPaint.last,p,fieldPaint.team,fieldPaint.spec);
+    fieldPaint.last=p;
+    return;
+  }
+  if(!fieldDrag)return;
+  event.preventDefault();event.stopImmediatePropagation();
   const p=sandboxPointerWorld(event),item=fieldDrag.item;
-  item.x=clamp(p.x-fieldDrag.dx,20,TEAM_FIELD_W-(item.w||20));item.y=clamp(p.y-fieldDrag.dy,20,TEAM_FIELD_H-(item.h||20));
+  if(item.w){
+    const candidate={...item,x:clamp(p.x-fieldDrag.dx,0,TEAM_FIELD_W-item.w),
+      y:clamp(p.y-fieldDrag.dy,0,TEAM_FIELD_H-item.h)};
+    if(teamObjectPlacementClear(candidate,item)){item.x=candidate.x;item.y=candidate.y;}
+  }else{
+    const x=clamp(p.x-fieldDrag.dx,36,TEAM_FIELD_W-36);
+    const y=clamp(p.y-fieldDrag.dy,36,TEAM_FIELD_H-36);
+    if(teamUnitPlacementClear(x,y,item)){item.x=x;item.y=y;}
+  }
   const actor=placedTeamActors.get(item);if(actor){actor.x=item.x;actor.y=item.y;}
 },true);
-for(const kind of ['pointerup','pointercancel'])canvas.addEventListener(kind,()=>{fieldDrag=null;},true);
+for(const kind of ['pointerup','pointercancel'])canvas.addEventListener(kind,event=>{
+  if(fieldPaint?.pointerId===event.pointerId)fieldPaint=null;
+  fieldDrag=null;
+},true);
 canvas.addEventListener('contextmenu',event=>{if(teamSandbox.active)event.preventDefault();});
 function installTeamFieldGeometry(){
   if(!teamSandbox.walls)teamSandbox.walls=walls.slice();
