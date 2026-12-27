@@ -12810,8 +12810,9 @@ function drawGuardSharedWeapon(subject,soldier,phase='all',sleeveOverride=null){
 }
 
 
-function drawTestSubjects(){
+function drawTestSubjects(corpsePass=null){
   for(const subject of testSubjects){
+    if(corpsePass!==null&&(subject.hp<=0)!==corpsePass)continue;
     const point=worldToScreen(subject.x,subject.y);
     if(point.x<-40||point.x>W+40||point.y<-40||point.y>H+40)continue;
     if(!subjectIsVisible(subject))continue;
@@ -12884,8 +12885,9 @@ function allyIsVisibleToPlayer(ally){
   return subjectIsVisible(ally);
 }
 
-function drawSquadAllies(){
+function drawSquadAllies(corpsePass=null){
   for(const ally of squadAllies){
+    if(corpsePass!==null&&(ally.hp<=0)!==corpsePass)continue;
     if(ally.hp<=0&&ally.deathMotion?.kind==='blast')continue;
     const point=worldToScreen(ally.x,ally.y);
     if(point.x<-80||point.x>W+80||point.y<-100||point.y>H+80)continue;
@@ -16546,8 +16548,10 @@ function render(){
   drawShotEffects();
   // 보이는 적은 어둠 위에 그려 몸 전체를 드러내되, 뒤쪽 그림자는 유지한다.
   if(gameStarted||introPlaying){
-    drawTestSubjects();
-    drawSquadAllies();
+    drawTestSubjects(true);
+    drawSquadAllies(true);
+    drawTestSubjects(false);
+    drawSquadAllies(false);
   }
   drawMissionObjectivesWorld();
   drawMissionSupplyDrops();
@@ -18546,7 +18550,7 @@ function updateSeveredWounds(dt){
     }
   }
 }
-function finishMeleeDummyDeath(target,angle,kind='body'){
+function finishMeleeDummyDeath(target,angle,kind='body',bloodAlreadySpawned=false,hitX=target.x,hitY=target.y){
   if(target.dead)return;
   if(!diagnosticSettings.gore&&['headBurst','decapitate','split','blast'].includes(kind))kind='body';
   target.swordSplit=null;
@@ -18560,8 +18564,12 @@ function finishMeleeDummyDeath(target,angle,kind='body'){
   target.voiceCooldown=0;
   target.bleedTimer=0;
   target.bleedAccumulator=0;
-  if(kind==='headBurst'||kind==='decapitate')spawnBlood(target,target.x,target.y,angle,kind==='headBurst'?22:14,'bladeHeavy');
-  if(kind==='bleed')spawnBlood(target,target.x,target.y,angle,18,'bleedDrip');
+  // The hit path has already emitted its blood at the actual contact point.
+  // A second burst here made headshots and decapitations pop from the torso.
+  if(!bloodAlreadySpawned&&(kind==='headBurst'||kind==='decapitate'))
+    spawnBlood(target,hitX,hitY,angle,kind==='headBurst'?16:12,
+      kind==='headBurst'?'firearm':'bladeHeavy');
+  // Fatal blood loss should keep dripping from the wound, not explode at the body centre.
   if(kind==='split')target.swordSplit={angle,stains:[]};
   if(kind==='split'||kind==='decapitate'||(kind==='body'&&target.lastDeathBloodStyle==='firearm')){
     severedWoundEmitters.push({target,death:target.deathMotion,age:0,next:0});
@@ -18729,7 +18737,7 @@ function damageMeleeDummy(amount,angle,x=null,y=null,bloodCount=null,bloodStyle=
     const sword=heavyBlade;
     const kind=sword?(headshot?'decapitate':'split'):
       bloodStyle.startsWith('blade')?'bleed':headshot?'headBurst':'body';
-    finishMeleeDummyDeath(target,angle,kind);
+    finishMeleeDummyDeath(target,angle,kind,true,x,y);
     target.deathMotion.woundX=clamp(x-target.x,-8,8);
     target.deathMotion.woundY=clamp(y-target.y,-8,8);
   }
@@ -25822,7 +25830,7 @@ function updateSimulationEnemies(frameDt){
     if(enemy.pendingPelletDeath&&lightingTime-enemy.pendingPelletDeath.at>=.055){
       const pending=enemy.pendingPelletDeath;enemy.pendingPelletDeath=null;
       if(!enemy.dead){enemy.hp=0;enemy.lastDeathBloodStyle='firearm';
-        finishMeleeDummyDeath(enemy,pending.angle,pending.headshot?'headBurst':'body');}
+        finishMeleeDummyDeath(enemy,pending.angle,pending.headshot?'headBurst':'body',true);}
     }
     enemy.hitFlash=Math.max(0,(enemy.hitFlash||0)-dt);
     if(enemy.hp<=0){
@@ -26468,9 +26476,15 @@ function drawOneMeleeDummyLabel(dummy,labelText){
   ctx.restore();
 }
 
-function drawMeleeDummy(){
-  for(const dummy of shootingRangeDummies)drawOneMeleeDummy(dummy,`TARGET ${dummy.rangeLabel}`);
-  for(const enemy of simulationEnemies)drawOneMeleeDummy(enemy,simulationEnemyLabel(enemy.enemyType));
+function drawMeleeDummy(corpsePass=null){
+  for(const dummy of shootingRangeDummies){
+    if(corpsePass===null||(dummy.hp<=0)===corpsePass)
+      drawOneMeleeDummy(dummy,`TARGET ${dummy.rangeLabel}`);
+  }
+  for(const enemy of simulationEnemies){
+    if(corpsePass===null||(enemy.hp<=0)===corpsePass)
+      drawOneMeleeDummy(enemy,simulationEnemyLabel(enemy.enemyType));
+  }
 }
 
 function drawMeleeDummyLabels(){
@@ -26938,16 +26952,20 @@ render=function(){
   drawPlasmaEffects();
   drawShotEffects();
   drawGrenades();
-  drawMeleeDummy();
-  drawSquadAllies();
+  drawMeleeDummy(true);
+  drawSquadAllies(true);
+  if(gameStarted&&player.hp<=0)drawOneMeleeDummy(player,'');
+  drawMeleeDummy(false);
+  drawSquadAllies(false);
   if(gameStarted){
     ctx.save();
     if(diagnosticSettings.observerMode)ctx.globalAlpha*=.3;
-    if(player.hp<=0)drawOneMeleeDummy(player,'');
-    else if(player.injection?.active||player.injection?.visualBlend>0)drawInjectionActor(player);
-    else if(grenadeState.equipped)drawGrenadePlayer();
-    else if(meleeState.active)drawMeleePlayer();
-    else drawPlayer();
+    if(player.hp>0){
+      if(player.injection?.active||player.injection?.visualBlend>0)drawInjectionActor(player);
+      else if(grenadeState.equipped)drawGrenadePlayer();
+      else if(meleeState.active)drawMeleePlayer();
+      else drawPlayer();
+    }
     ctx.restore();
     // 열린 더블배럴 약실에서 막 튀어나온 셸은 총보다 위 레이어에 보인다.
     drawAirborneCasingsAboveWeapon();
@@ -29529,8 +29547,12 @@ render=function(){
   try{
   armSurfaceFrame++;bloodSurfaces.length=0;
   drawWorldGrid({x:0,y:0,w:TEAM_FIELD_W,h:TEAM_FIELD_H},128,'#34413e');
+  drawGroundBloodChunks();drawGroundGoreChunks();drawGroundCasingChunks();
+  drawAirborneBloodDrops(false);
   for(const object of teamSandbox.objects){const p=worldToScreen(object.x,object.y);ctx.fillStyle=object.kind==='table'?'#79624a':object.kind==='crate'?'#615c43':'#7b8385';ctx.fillRect(p.x,p.y,object.w,object.h);ctx.strokeStyle='#161b1c';ctx.lineWidth=3;ctx.strokeRect(p.x,p.y,object.w,object.h);}
-  drawMeleeDummy();drawSquadAllies();drawProjectiles();drawGrenades();drawShotEffects();drawPlasmaEffects();drawAirborneBloodDrops();drawAirborneBloodSprays();drawDamageNumbers();
+  drawMeleeDummy(true);drawSquadAllies(true);
+  drawMeleeDummy(false);drawSquadAllies(false);
+  drawProjectiles();drawGrenades();drawShotEffects();drawPlasmaEffects();drawAirborneBloodDrops();drawAirborneBloodSprays();drawDamageNumbers();
   }finally{W=screenW;H=screenH;ctx.restore();}
 };
 const teamResult=document.createElement('div');teamResult.hidden=true;
