@@ -16885,9 +16885,13 @@ function simulationTeamAction(kind){
   diagnosticSettings.observerMode=true;resetObserverAwareness();
   const blue=squadAllies.filter(a=>a.customCompanion&&a.hp>0);
   for(const actor of [...blue,...simulationEnemies]){
-    const targets=actor.customCompanion?simulationEnemies:blue;
-    const target=targets.reduce((best,t)=>!best||Math.hypot(t.x-actor.x,t.y-actor.y)<Math.hypot(best.x-actor.x,best.y-actor.y)?t:best,null);
-    if(target)Object.assign(actor,{intelTargetRef:target,lastSeenX:target.x,lastSeenY:target.y,visualMemory:12,sharedIntelTimer:12,alertMemory:12,senseTimer:0});
+    // A new battle starts with no knowledge of the other team's positions.
+    // Sight and audible events populate these fields during play.
+    Object.assign(actor,{targetRef:null,combatTarget:null,intelTargetRef:null,pendingIntel:null,
+      cachedSeesPlayer:false,lastSeenX:null,lastSeenY:null,heardX:null,heardY:null,
+      visualMemory:0,alertMemory:0,sharedIntelTimer:0,heardTimer:0,
+      senseTimer:0,targetSenseTimer:0,behavior:'idle',decisionTimer:0});
+    actor.navPath=[];actor.navIndex=0;actor.navGoalX=null;actor.navGoalY=null;
   }
   player.x=SIMULATION_RANGE.x+625;player.y=SIMULATION_RANGE.y+400;
   simulationControl.open=false;
@@ -29615,7 +29619,6 @@ update=function(dt){
   if(teamSandbox.editing)return;
   lightingTime+=dt;
   if(teamSandbox.result){updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);return;}
-  refreshTeamBattleSearch();
   rebuildCombatSpatialHash();updateSimulationEnemies(dt);
   simulationPathBudget=Math.max(4,Math.ceil(squadAllies.filter(a=>a.customCompanion&&a.hp>0).length/8));
   updateCustomCompanions(dt);updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);
@@ -29662,17 +29665,6 @@ function checkTeamBattleResult(){
   teamSandbox.result=blue?'blue':red?'red':'draw';sandboxKeys.clear();
   teamResultText.textContent=`${blue?'청팀 승리':red?'홍팀 승리':'무승부'} · 생존 청팀 ${blue}명 / 홍팀 ${red}명`;
   teamResult.hidden=false;
-}
-function refreshTeamBattleSearch(){
-  if((teamSandbox.nextSearch||0)>lightingTime)return;
-  teamSandbox.nextSearch=lightingTime+.75;
-  const blue=squadAllies.filter(a=>a.customCompanion&&a.hp>0),red=simulationEnemies.filter(a=>a.hp>0);
-  for(const actor of [...blue,...red]){
-    if(actor.cachedSeesPlayer&&(actor.targetRef||actor.combatTarget)?.hp>0)continue;
-    const targets=actor.customCompanion?red:blue;
-    const target=targets.reduce((best,t)=>!best||Math.hypot(t.x-actor.x,t.y-actor.y)<Math.hypot(best.x-actor.x,best.y-actor.y)?t:best,null);
-    if(target)Object.assign(actor,{intelTargetRef:target,lastSeenX:target.x,lastSeenY:target.y,visualMemory:3,sharedIntelTimer:3,alertMemory:3});
-  }
 }
 const oldTeamLanguage=setLanguage;
 setLanguage=function(language){oldTeamLanguage(language);refreshTeamMenu();};
