@@ -6793,14 +6793,14 @@ function playerDeathCauseKey(sourceKind,sourceRef){
   return'trauma';
 }
 
-function beginPlayerDeath(sourceKind='generic',sourceRef=null,damage=0,attackAngle=null,deathStyle=null){
+function beginPlayerDeath(sourceKind='generic',sourceRef=null,damage=0,attackAngle=null,deathStyle=null,bloodAlreadySpawned=false){
   if(playerDeath.active)return;
   leaveDualWield('sidearm');
   player.dead=false;
   const swordDeath=sourceKind==='melee'&&['decapitate','split'].includes(deathStyle);
   player.lastDeathBloodStyle=sourceKind==='bleeding'?'bleedDrip':swordDeath?'bladeHeavy':'firearm';
   finishMeleeDummyDeath(player,attackAngle??player.bodyAngle,
-    sourceKind==='bleeding'?'bleed':swordDeath?deathStyle:'body');
+    sourceKind==='bleeding'?'bleed':swordDeath?deathStyle:'body',bloodAlreadySpawned);
   playerDeath.active=true;playerDeath.elapsed=0;
   // Keep the last living low-health state through the fall animation. The
   // regular death blackout takes over later instead of cutting it off here.
@@ -7019,7 +7019,7 @@ function damagePlayer(amount,attackAngle=null,hitX=null,hitY=null,sourceKind='ge
   const existingFade=clamp(player.screenHitTint||0,0,1);
   player.screenHitTintStrength=clamp(Math.max(hitSeverity,(player.screenHitTintStrength||0)*existingFade)+hitSeverity*.18,0,1);
   player.screenHitTint=Math.max(player.screenHitTint||0,.20+.80*hitSeverity);
-  if(player.hp<=0)beginPlayerDeath(sourceKind,sourceRef,damage,attackAngle,deathStyle);
+  if(player.hp<=0)beginPlayerDeath(sourceKind,sourceRef,damage,attackAngle,deathStyle,true);
   const bloodIncomingAngle=attackAngle!==null?attackAngle:player.angle+Math.PI;
   spawnBlood(
     player,hitX===null?player.x:hitX,hitY===null?player.y:hitY,
