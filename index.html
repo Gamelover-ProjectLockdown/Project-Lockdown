@@ -828,11 +828,9 @@ function resizeGameViewport(){
   H=540;W=H*width/height;
   GAME_VIEW_SIZE=Math.min(H,Math.max(100,W-120));
   GAME_VIEW_LEFT=(W-GAME_VIEW_SIZE)/2;
-  const pixelW=Math.round(W*RENDER_SCALE),pixelH=Math.round(H*RENDER_SCALE);
+  const pixelW=Math.max(1,Math.round(W*RENDER_SCALE)),pixelH=Math.max(1,Math.round(H*RENDER_SCALE));
   if(canvas.width===pixelW&&canvas.height===pixelH){ctx.imageSmoothingEnabled=false;return;}
   if(applySandboxCameraZoom.layer){
-    applySandboxCameraZoom.layer.width=0;
-    applySandboxCameraZoom.layer.height=0;
     applySandboxCameraZoom.layer=null;
     applySandboxCameraZoom.layerCtx=null;
   }
@@ -1958,7 +1956,6 @@ function bakeGroundBloodPool(pool){
   }
 }
 function clearGroundBloodChunks(){
-  for(const chunk of groundBloodChunks.values())chunk.canvas.width=0;
   groundBloodChunks.clear();
   wetBloodCells.clear();bloodFootprints.length=0;
   Object.assign(bloodFeet,{x:null,y:null,distance:0,wet:0,side:1});
@@ -2057,11 +2054,8 @@ function drawGroundGoreChunks(){
 function clearGroundCasingChunks(){
   severedWoundEmitters.length=0;
   blastWoundPools.length=0;blastBodyParts.length=0;
-  for(const layer of embeddedBulletChunks.values())layer.canvas.width=0;
   embeddedBulletChunks.clear();
-  for(const chunk of groundCasingChunks.values())chunk.canvas.width=0;
   groundCasingChunks.clear();
-  for(const chunk of groundGoreChunks.values())chunk.canvas.width=0;
   groundGoreChunks.clear();
   bakedCasingCounts.pistol22=0;bakedCasingCounts.rifle556=0;
   bakedCasingCounts.rifle762=0;bakedCasingCounts.shell12=0;
@@ -2158,8 +2152,8 @@ function applySandboxCameraZoom(){
   }
   if(!layer){
     layer=document.createElement('canvas');
-    layer.width=canvas.width||Math.round(W*RENDER_SCALE);
-    layer.height=canvas.height||Math.round(H*RENDER_SCALE);
+    layer.width=Math.max(1,canvas.width||Math.round(W*RENDER_SCALE));
+    layer.height=Math.max(1,canvas.height||Math.round(H*RENDER_SCALE));
     layer.addEventListener('contextlost',event=>{
       event.preventDefault();
       if(applySandboxCameraZoom.layer===layer){
@@ -2171,6 +2165,7 @@ function applySandboxCameraZoom(){
     applySandboxCameraZoom.layerCtx=layer.getContext('2d');
   }
   const layerCtx=applySandboxCameraZoom.layerCtx;
+  if(!layerCtx){applySandboxCameraZoom.layer=null;return;}
   layerCtx.setTransform(1,0,0,1,0,0);
   const pixelW=layer.width,pixelH=layer.height;
   layerCtx.clearRect(0,0,pixelW,pixelH);
@@ -16774,6 +16769,11 @@ const SIMULATION_CLEANUP_CONSOLE={x:SIMULATION_RANGE.consoleX+130,y:SIMULATION_R
 const COMPANION_PRIMARY_IDS=['none','smg','assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762','pumpShotgun','shotgun','grenadeLauncher'];
 const TEAM_FIELD_W=WORLD_W/Math.SQRT2,TEAM_FIELD_H=WORLD_H/Math.SQRT2;
 const teamBattleRoster={blue:[],red:[]};
+const teamBudgetLimits={blue:null,red:null};
+let teamBudgetBlocked=null;
+function teamHasBudget(team,cost){
+  return teamBudgetLimits[team]===null||teamBattleCost(team)+cost<=teamBudgetLimits[team];
+}
 const teamSandbox={active:false,objects:[],slots:Array(6).fill(null),selectedSlot:0,tool:'unit',colliders:null};
 const placedTeamActors=new Map();
 function syncPlacedTeamActors(){
@@ -16804,6 +16804,8 @@ function syncPlacedTeamActors(){
 function placeTeamUnit(team,x,y,spec=simulationSpecification()){
   const list=teamBattleRoster[team];
   if(!list)return false;
+  if(!teamHasBudget(team,teamUnitCost(spec))){teamBudgetBlocked=team;return false;}
+  teamBudgetBlocked=null;
   x=clamp(x,36,TEAM_FIELD_W-36);
   y=clamp(y,36,TEAM_FIELD_H-36);
   if([...teamBattleRoster.blue,...teamBattleRoster.red].some(unit=>Math.hypot(unit.x-x,unit.y-y)<30))return false;
@@ -16823,10 +16825,19 @@ function simulationTeamAction(kind){
   if(kind==='blue'||kind==='red'){
     const list=teamBattleRoster[kind];
     const count=control.count;
-    for(let i=0;i<count;i++)list.push(simulationSpecification());
+    for(let i=0;i<count;i++){
+      const spec=simulationSpecification();
+      if(!teamHasBudget(kind,teamUnitCost(spec))){teamBudgetBlocked=kind;break;}
+      list.push(spec);
+    }
     return true;
   }
-  if(kind==='rosterClear'){teamBattleRoster.blue.length=0;teamBattleRoster.red.length=0;syncPlacedTeamActors();return true;}
+  if(kind==='blueClear'||kind==='redClear'){
+    teamBattleRoster[kind==='blueClear'?'blue':'red'].length=0;
+    teamBudgetBlocked=null;
+    syncPlacedTeamActors();return true;
+  }
+  if(kind==='rosterClear'){teamBattleRoster.blue.length=0;teamBattleRoster.red.length=0;teamBudgetBlocked=null;syncPlacedTeamActors();return true;}
   if(kind==='presetSave'||kind==='presetLoad'){
     let presets;try{presets=JSON.parse(readPreference('unitPresets','{}'));}catch{presets={};}
     if(!presets||typeof presets!=='object'||Array.isArray(presets))presets={};
@@ -16845,6 +16856,7 @@ function simulationTeamAction(kind){
   }
   if(kind!=='battle')return false;
   if(!teamBattleRoster.blue.length||!teamBattleRoster.red.length){window.alert('청팀과 홍팀에 병종을 먼저 추가하세요.');return true;}
+  if(!teamHasBudget('blue',0)||!teamHasBudget('red',0)){window.alert('군비 상한을 넘은 팀이 있습니다. 병종을 줄이거나 상한을 높이세요.');return true;}
   syncPlacedTeamActors();
   diagnosticSettings.observerMode=true;resetObserverAwareness();
   const blue=squadAllies.filter(a=>a.customCompanion&&a.hp>0);
@@ -21662,7 +21674,9 @@ function tryLongswordHit(){
   }
   if(longswordState.hitTargets.has(target))continue;
   const aimed=longswordState.headTarget===target;
-  const headshot=aimed&&!finishing&&swordSweepHitsHead(target,blade,previousBlade);
+  // Every actor touched by this swing gets its own head test. A lethal hit on
+  // the aimed actor must not consume the blade's contacts with other actors.
+  const headshot=!finishing&&swordSweepHitsHead(target,blade,previousBlade);
   // The aimed actor's arms/torso cannot prematurely stop a head-directed cut.
   // Keep the first body contact as a fallback, and commit only once.
   if(aimed&&!headshot&&!finishing){
@@ -26294,6 +26308,8 @@ function drawDeathHead(dummy){
   if(t>=1)d.headBaked=true;
 }
 function drawOneMeleeDummy(dummy,labelText){
+  const screen=worldToScreen(dummy.x,dummy.y);
+  if(screen.x<-140||screen.x>W+140||screen.y<-140||screen.y>H+140)return;
   if(dummy.hp>0&&(dummy.injection?.active||dummy.injection?.visualBlend>0)){drawInjectionActor(dummy);return;}
   if(dummy.hp>0&&dummy.grenadeAction){drawAIGrenade(dummy);return;}
   if(dummy.hp<=0&&dummy.deathMotion?.kind==='blast')return;
@@ -27737,8 +27753,6 @@ canvas.addEventListener('contextrestored',()=>{
  gameCanvasContextLost=false;
  ctx.imageSmoothingEnabled=false;
  if(applySandboxCameraZoom.layer){
-   applySandboxCameraZoom.layer.width=0;
-   applySandboxCameraZoom.layer.height=0;
    applySandboxCameraZoom.layer=null;
    applySandboxCameraZoom.layerCtx=null;
  }
@@ -27762,8 +27776,7 @@ function restoreFacilityTestWorld(){
  sandboxWallGridCount=-1;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
   labActive=false;labComplete=false;labFinished=false;labChats.length=0;
  for(const chunk of labChunks){
-  const image=chunk.image;chunk.image=null;
-  if(image)image.width=0;
+  chunk.image=null;
  }
   labChunks.length=0;labVisibility.length=0;
  systemInspector.style.display=facilityTestWorld.inspectorDisplay||'';
@@ -28518,8 +28531,7 @@ function paintFacilityFloorDetails(c,rooms){
 }
 function buildLaboratoryChunks(){
  for(const chunk of labChunks){
-  const image=chunk.image;chunk.image=null;
-  if(image)image.width=0;
+  chunk.image=null;
  }
  labChunks=[];labChunkClock=0;
  for(let y=512;y<4608;y+=512)for(let x=1024;x<6144;x+=512){
@@ -28529,6 +28541,7 @@ function buildLaboratoryChunks(){
 function paintLaboratoryChunk(chunk){
  const tile=document.createElement('canvas');tile.width=tile.height=512;
  const c=tile.getContext('2d');
+ if(!c)return null;
  c.imageSmoothingEnabled=false;c.translate(-chunk.x,-chunk.y);
  if(activeFacilityMap==='depot')paintContainmentDepot(c);else paintLaboratory(c);
  tile.addEventListener('contextrestored',()=>{if(chunk.image===tile)chunk.image=null;});
@@ -28540,8 +28553,7 @@ function trimLaboratoryChunkCache(){
  if(cached.length<=LAB_CHUNK_CACHE_LIMIT)return;
  cached.sort((a,b)=>a.lastUsed-b.lastUsed);
  for(let i=0;i<cached.length-LAB_CHUNK_CACHE_LIMIT;i++){
-  const image=cached[i].image;cached[i].image=null;
-  if(image)image.width=0;
+  cached[i].image=null;
  }
 }
 function paintContainmentDepot(c){
@@ -28591,6 +28603,7 @@ function paintContainmentDepot(c){
  label('B4 / CONTAINMENT DEPOT',depotEntry.x,1120);
  label('EXIT',depotExit.x,depotExit.y+54);
 }
+let lastLabChunkDrawWarning=-Infinity;
 function drawLaboratoryFloor(){
  ctx.fillStyle='#202b2a';ctx.fillRect(0,0,W,H);
  for(const t of labChunks){
@@ -28598,11 +28611,13 @@ function drawLaboratoryFloor(){
   if(p.x>W||p.y>H||p.x+512<0||p.y+512<0)continue;
   if(t.image&&(!t.image.width||!t.image.height))t.image=null;
   const image=t.image||paintLaboratoryChunk(t);t.lastUsed=++labChunkClock;
-  if(!image.width||!image.height){t.image=null;continue;}
+  if(!image||!image.width||!image.height){t.image=null;continue;}
   try{ctx.drawImage(image,p.x,p.y);}
   catch(error){
-   // A browser can discard a backing canvas under graphics memory pressure.
-   t.image=null;ctx.drawImage(paintLaboratoryChunk(t),p.x,p.y);
+   // A discarded backing canvas is rebuilt on the next frame. Retrying the
+   // same invalid surface here can fail the whole frame again.
+   t.image=null;
+   if(performance.now()-lastLabChunkDrawWarning>5000){console.warn('Laboratory floor cache was discarded:',error);lastLabChunkDrawWarning=performance.now();}
   }
  }
  trimLaboratoryChunkCache();
@@ -29170,8 +29185,27 @@ teamField('grenades','수류탄 · 개당 군비 30',null,0);
 const teamActions=document.createElement('div');teamActions.style.cssText='display:flex;flex-wrap:wrap;gap:8px;margin-top:20px';teamBox.append(teamActions);
 const teamStatus=document.createElement('div');
 const teamCostStatus=document.createElement('div');teamCostStatus.style.cssText='margin:8px 0;padding:10px;background:#253c37;border:1px solid #b8a56c;color:#f3dfa5;font:bold 18px monospace';
+const teamBudgetControls=document.createElement('div');teamBudgetControls.style.cssText='display:flex;flex-wrap:wrap;gap:8px;margin:8px 0';
+const teamBudgetInputs={};
+for(const [team,label] of [['blue','청팀'],['red','홍팀']]){
+  const wrapper=document.createElement('label');wrapper.style.cssText='display:flex;align-items:center;gap:6px';
+  wrapper.append(`${label} 군비 상한`);
+  const input=document.createElement('input');input.type='number';input.min='0';input.step='1';input.placeholder='무제한';
+  input.style.cssText='width:92px;padding:5px;background:#101a1c;color:#f3dfa5;border:1px solid #9a916a;font:inherit';
+  input.setAttribute('aria-label',`${label} 군비 상한, 빈칸은 무제한`);
+  input.addEventListener('input',()=>{
+    const value=input.value.trim();
+    if(value!==''&&!/^\d+$/.test(value))return;
+    teamBudgetLimits[team]=value===''?null:Number(value);
+    teamBudgetBlocked=null;
+    refreshTeamMenu();
+  });
+  input.addEventListener('change',()=>{input.value=teamBudgetLimits[team]===null?'':String(teamBudgetLimits[team]);});
+  wrapper.append(input);teamBudgetControls.append(wrapper);teamBudgetInputs[team]=input;
+}
+const teamBudgetNotice=document.createElement('div');teamBudgetNotice.style.cssText='min-height:18px;color:#ffb5a6;font:12px monospace';
 const teamGlobalActions=document.createElement('div');teamGlobalActions.style.cssText='display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 12px';
-teamBox.append(teamStatus,teamCostStatus,teamGlobalActions);
+teamBox.append(teamStatus,teamCostStatus,teamBudgetControls,teamBudgetNotice,teamGlobalActions);
 let placingTeam='blue',draggingUnit=null;
 const fieldToWorld=(px,py)=>({x:px*TEAM_FIELD_W/750,y:py*TEAM_FIELD_H/500});
 function teamCanvasPoint(event){const r=teamFieldCanvas.getBoundingClientRect();return{x:(event.clientX-r.left)*750/r.width,y:(event.clientY-r.top)*500/r.height};}
@@ -29246,21 +29280,27 @@ function refreshTeamMenu(){
   const ko=uiLanguage==='ko';teamMenuButton.textContent=ko?'AI 팀전':'AI TEAM BATTLE';teamTitle.textContent=ko?'AI 팀전 편성':'AI TEAM BATTLE';
   teamFieldHint.textContent=ko?`${placingTeam==='blue'?'청팀':'홍팀'} 배치 중 · 전장을 클릭해 배치, 드래그해 이동, 우클릭해 제거`:`PLACING ${placingTeam.toUpperCase()} · CLICK TO PLACE, DRAG TO MOVE, RIGHT CLICK TO REMOVE`;
   teamStatus.textContent=ko?`청팀 ${teamBattleRoster.blue.length}명 · 홍팀 ${teamBattleRoster.red.length}명 · 인원 제한 없음`:`BLUE ${teamBattleRoster.blue.length} · RED ${teamBattleRoster.red.length} · NO UNIT LIMIT`;
-  teamCostStatus.textContent=ko?`군비  청팀 ${teamBattleCost('blue')}  /  홍팀 ${teamBattleCost('red')}  · 상한 없음`:`COST  BLUE ${teamBattleCost('blue')}  /  RED ${teamBattleCost('red')}  · NO LIMIT`;
+  const limit=team=>teamBudgetLimits[team]===null?(ko?'무제한':'UNLIMITED'):teamBudgetLimits[team];
+  teamCostStatus.textContent=ko?`군비  청팀 ${teamBattleCost('blue')} / ${limit('blue')}  ·  홍팀 ${teamBattleCost('red')} / ${limit('red')}`:`COST  BLUE ${teamBattleCost('blue')} / ${limit('blue')}  ·  RED ${teamBattleCost('red')} / ${limit('red')}`;
+  const over=['blue','red'].filter(team=>!teamHasBudget(team,0));
+  teamBudgetNotice.textContent=over.length?(ko?`${over.map(team=>team==='blue'?'청팀':'홍팀').join('·')} 군비 상한 초과 · 전투 시작 불가`:`${over.join(' / ').toUpperCase()} OVER BUDGET · BATTLE UNAVAILABLE`):
+    teamBudgetBlocked?(ko?`${teamBudgetBlocked==='blue'?'청팀':'홍팀'} 군비가 부족해 더 배치할 수 없습니다.`:`${teamBudgetBlocked.toUpperCase()} lacks budget for another unit.`):'';
   drawTeamField();
 }
-function addTeamAction(label,kind){const button=document.createElement('button');button.textContent=label;button.style.cssText='padding:10px;background:#283839;color:#e4dfcc;border:1px solid #9a916a;cursor:pointer';(['blue','red','rosterClear','battle','close'].includes(kind)?teamGlobalActions:teamActions).append(button);button.onclick=()=>{
+function addTeamAction(label,kind){const button=document.createElement('button');button.textContent=label;button.style.cssText='padding:10px;background:#283839;color:#e4dfcc;border:1px solid #9a916a;cursor:pointer';(['blue','red','blueClear','redClear','rosterClear','battle','close'].includes(kind)?teamGlobalActions:teamActions).append(button);button.onclick=()=>{
   if(kind==='close'){battleBack.onclick();return;}
   if(kind==='blue'||kind==='red'){placingTeam=kind;refreshTeamMenu();return;}
   teamFormToControl();
   if(kind==='battle'){
     if(!teamBattleRoster.blue.length||!teamBattleRoster.red.length){teamStatus.textContent='양 팀에 병종을 추가하세요.';return;}
+    if(!teamHasBudget('blue',0)||!teamHasBudget('red',0)){teamBudgetNotice.textContent='군비 상한 초과 · 병종을 줄이거나 상한을 높이세요.';return;}
     teamSandbox.initialDeployment={blue:teamBattleRoster.blue.map(s=>({...s})),red:teamBattleRoster.red.map(s=>({...s}))};
     teamSandbox.result=null;teamResult.hidden=true;
     simulationTeamAction('battle');startScreen.classList.add('hidden');teamMenu.hidden=true;
     teamSandbox.editing=false;
     installTeamFieldGeometry();
-    player.hp=0;player.x=-10000;player.y=-10000;sandboxEditor.hidden=true;fitTeamField();
+    player.hp=0;player.x=-10000;player.y=-10000;
+    keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=true;});
     setGamePaused(false);refreshPauseButton();return;
   }
   simulationTeamAction(kind);
@@ -29270,7 +29310,8 @@ function addTeamAction(label,kind){const button=document.createElement('button')
   }
   refreshTeamMenu();
 };}
-addTeamAction('청팀 추가','blue');addTeamAction('홍팀 추가','red');addTeamAction('명단 비우기','rosterClear');
+addTeamAction('청팀 추가','blue');addTeamAction('홍팀 추가','red');
+addTeamAction('청팀 비우기','blueClear');addTeamAction('홍팀 비우기','redClear');addTeamAction('명단 비우기','rosterClear');
 addTeamAction('병종 저장','presetSave');addTeamAction('병종 불러오기','presetLoad');addTeamAction('팀전 시작','battle');addTeamAction('뒤로','close');
 teamMenuButton.onclick=()=>{
   labMode=false;if(labActive)restoreFacilityTestWorld();
@@ -29331,13 +29372,14 @@ const sandboxEditor=document.createElement('div');sandboxEditor.hidden=true;
 sandboxEditor.style.cssText='position:fixed;right:10px;top:10px;bottom:10px;width:290px;overflow:auto;z-index:155;background:#172124e8;color:#eee;padding:12px;box-sizing:border-box;font:13px monospace';
 document.getElementById('pauseOverlay').parentNode?.appendChild(sandboxEditor);
 const sandboxHeader=document.createElement('div');sandboxHeader.style.cssText='position:sticky;top:-12px;z-index:2;background:#172124;padding:12px;margin:-12px -12px 12px;border-bottom:2px solid #9a916a';
-sandboxHeader.append(teamStatus,teamCostStatus,teamGlobalActions);sandboxEditor.append(sandboxHeader);
+sandboxHeader.append(teamStatus,teamCostStatus,teamBudgetControls,teamBudgetNotice,teamGlobalActions);sandboxEditor.append(sandboxHeader);
 for(const element of [teamFieldHint,sandboxTools,teamFields,teamActions])sandboxEditor.appendChild(element);
 teamFields.style.gridTemplateColumns='1fr';
 const returnToPlacement=document.createElement('button');returnToPlacement.textContent='전투 정지 · 배치 편집';battleBar.append(returnToPlacement);
 returnToPlacement.onclick=()=>{
   for(const [spec,actor] of placedTeamActors){spec.x=actor.x;spec.y=actor.y;}
-  teamSandbox.editing=true;sandboxEditor.hidden=false;sandboxKeys.clear();fitTeamField();
+  teamSandbox.editing=true;sandboxKeys.clear();
+  keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=false;});
 };
 battleBack.textContent='메인 메뉴';
 let fieldDrag=null;
@@ -29354,6 +29396,14 @@ function clampTeamCamera(){
   camera.x=v.w/z>=TEAM_FIELD_W?(TEAM_FIELD_W-v.w/z)/2:clamp(camera.x,0,TEAM_FIELD_W-v.w/z);
   camera.y=v.h/z>=TEAM_FIELD_H?(TEAM_FIELD_H-v.h/z)/2:clamp(camera.y,0,TEAM_FIELD_H-v.h/z);
 }
+function keepTeamCameraOnLayoutChange(change){
+  const before=teamViewport(),zoom=teamSandbox.zoom||1;
+  const centerX=camera.x+before.w/(2*zoom),centerY=camera.y+before.h/(2*zoom);
+  change();
+  const after=teamViewport();
+  camera.x=centerX-after.w/(2*zoom);camera.y=centerY-after.h/(2*zoom);
+  clampTeamCamera();
+}
 function sandboxPointerWorld(event){const r=canvas.getBoundingClientRect(),v=teamViewport(),z=teamSandbox.zoom||1;return{x:camera.x+((event.clientX-r.left)*W/r.width-v.x)/z,y:camera.y+((event.clientY-r.top)*H/r.height-v.y)/z};}
 canvas.addEventListener('wheel',event=>{
   if(!teamSandbox.active)return;
@@ -29367,7 +29417,7 @@ sandboxEditor.style.overscrollBehavior='contain';
 sandboxEditor.addEventListener('wheel',event=>event.stopPropagation(),{passive:true});
 for(const name of ['pointerdown','pointerup','mousedown','mouseup','click','dblclick','contextmenu'])sandboxEditor.addEventListener(name,event=>event.stopPropagation());
 for(const name of ['resize','fullscreenchange']){
-  (name==='resize'?window:document).addEventListener(name,()=>{if(teamSandbox.active){resizeGameViewport();fitTeamField();}});
+  (name==='resize'?window:document).addEventListener(name,()=>{if(teamSandbox.active){resizeGameViewport();clampTeamCamera();}});
 }
 const fitTeamButton=document.createElement('button');fitTeamButton.textContent='맵 전체 보기';fitTeamButton.onclick=fitTeamField;battleBar.append(fitTeamButton);
 battleHint.textContent='  휠: 확대·축소 · WASD/방향키: 이동 · Shift: 빠르게';
@@ -29466,7 +29516,9 @@ teamRestart.onclick=()=>{
   projectiles.length=0;thrownGrenades.length=0;grenadeFragments.length=0;soundEvents.length=0;
   if(initial)for(const side of ['blue','red'])teamBattleRoster[side].push(...initial[side].map(s=>({...s})));
   syncPlacedTeamActors();teamSandbox.result=null;teamResult.hidden=true;
-  teamSandbox.editing=true;sandboxEditor.hidden=false;fitTeamField();refreshTeamMenu();
+  teamSandbox.editing=true;
+  keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=false;});
+  refreshTeamMenu();
 };
 function checkTeamBattleResult(){
   if(teamSandbox.editing||teamSandbox.result)return;
