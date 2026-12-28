@@ -659,7 +659,7 @@ function gunshotAcousticGain(actor){
   const listener=teamAudioListener();
   const distance=Math.hypot(actor.x-listener.x,actor.y-listener.y);
   if(distance<45)return 1;
-  const attenuation=1/(1+(distance/300)**1.35);
+  const attenuation=1/(1+(distance/600)**1.35);
   return (teamSandbox.active?Math.max(.22,attenuation):attenuation)*(lineBlocked(listener.x,listener.y,actor.x,actor.y)?.52:1);
 }
 function playGunshot(def,ammoId=null,actor=guardWeaponContextActor){
@@ -2088,6 +2088,10 @@ function currentSandboxCameraZoom(){
   return SANDBOX_CAMERA_ZOOM;
 }
 function worldToViewportScreen(x,y){
+  if(teamSandbox.active&&player.battleTeam&&!teamSandbox.editing){
+    const view=teamViewport(),zoom=teamSandbox.zoom||1;
+    return{x:view.x+(x-camera.x)*zoom,y:view.y+(y-camera.y)*zoom};
+  }
   const point=worldToScreen(x,y);
   const zoom=currentSandboxCameraZoom();
   return{
@@ -2096,6 +2100,10 @@ function worldToViewportScreen(x,y){
   };
 }
 function screenToWorld(x,y){
+  if(teamSandbox.active&&player.battleTeam&&!teamSandbox.editing){
+    const view=teamViewport(),zoom=teamSandbox.zoom||1;
+    return{x:camera.x+(x-view.x)/zoom,y:camera.y+(y-view.y)/zoom};
+  }
   // 화면에 확대되어 보이는 위치를 다시 확대 전 월드 좌표로 정확히 역산한다.
   const zoom=currentSandboxCameraZoom();
   const viewX=W*.5+(x-W*.5)/zoom;
@@ -2922,7 +2930,10 @@ function allyFire(ally){
   return !!fired;
 }
 
-function damageAlly(ally,amount,shotAngle=0,attacker=null,resolved=false,headshot=false){
+function damageAlly(ally,amount,shotAngle=0,attacker=null,resolved=false,headshot=false,
+  bloodStyle='firearm',hitX=ally?.x,hitY=ally?.y){
+  if(ally?.standardAllyAI)
+    return damageMeleeDummy(amount,shotAngle,hitX,hitY,null,bloodStyle,ally,null,headshot,resolved);
   if(ally.hp>0&&ally.deathMotion?.kind==='blast')ally.deathMotion=null;
   if(!ally||ally.hp<=0)return;
   const damage=resolved?amount:Math.max(1,amount-(ally.defense||0));
@@ -4451,6 +4462,7 @@ function cameraAimLead(){
   const offset=pointerCameraOffset();return Math.hypot(offset.x,offset.y);
 }
 function pointerCameraOffset(){
+  if(teamSandbox.active&&player.battleTeam&&!teamSandbox.editing)return{x:0,y:0};
   // Screen-space intent avoids camera -> world cursor -> camera positive feedback.
   const half=GAME_VIEW_SIZE*.5;
   const dx=clamp(mouse.x-W*.5,-half,half),dy=clamp(mouse.y-H*.5,-half,half);
@@ -4473,6 +4485,14 @@ function aimedCameraTarget(){
   };
 }
 function updatePlayerAimCamera(dt){
+  if(teamSandbox.active&&player.battleTeam&&!teamSandbox.editing){
+    const view=teamViewport();
+    teamSandbox.zoom=view.w/(2*teamPlayerSightReach());
+    camera.x=player.x-view.w/(2*teamSandbox.zoom);
+    camera.y=player.y-view.h/(2*teamSandbox.zoom);
+    clampTeamCamera();
+    return;
+  }
   const target=aimedCameraTarget(),follow=1-Math.exp(-dt*6.5);
   camera.x=clamp(camera.x+(target.x-camera.x)*follow,0,WORLD_W-W);
   camera.y=clamp(camera.y+(target.y-camera.y)*follow,0,WORLD_H-H);
@@ -5278,7 +5298,8 @@ function renderedHeadCenter(actor){
   const lean=actor.simulationEnemy?(buildActorMagazinePickupPose(actor,actor.magazinePickup)?.bodyLean||0):0;
   const ca=Math.cos(actor.bodyAngle||0),sa=Math.sin(actor.bodyAngle||0);
   const point=worldToScreen(actor.x+ca*lean,actor.y+sa*lean);
-  const flinch=meleeDummies.includes(actor)?stoppingFlinchOffset(actor):0;
+  const flinch=meleeDummies.includes(actor)||actor.standardAllyAI
+    ?stoppingFlinchOffset(actor):0;
   return{x:Math.round(point.x)+camera.x+ca*flinch,y:Math.round(point.y)+camera.y+sa*flinch};
 }
 function aimedHeadRayDistance(x,y,ux,uy,actor){
@@ -5291,6 +5312,12 @@ function aimedHeadRayDistance(x,y,ux,uy,actor){
 }
 function firearmImpactIntent(owner,def,pellets=1,source=null){
   const intent={id:++impactShotSerial,target:null,bonus:(def?.stoppingPowerBonus||0)/pellets,damageScale:def?.damageScale??1,weaponId:def?.id,pellets};
+  if((owner==='ally'&&source?.standardAllyAI)||teamSandbox.active&&(owner==='ally'||owner==='enemy')){
+    const actor=source||guardWeaponContextActor;
+    if(actor?.aiAimHeadTarget&&actor.aiAimVisible&&actor.combatTarget?.hp>0)
+      intent.target=actor.combatTarget;
+    return intent;
+  }
   if(owner==='enemy'){
     const actor=source||guardWeaponContextActor;
     const target=actor?.combatTarget;
@@ -5320,8 +5347,8 @@ function systemActorState(actor){
   if(actor.systemCombat)return actor.systemCombat;
   const key=actor===player?'player':actor.systemProfileId||({regular:'guard',researcher:'researcher',soldier:'soldier',tanker:'enhanced',armoredTanker:'riot',passiveFollower:'enhanced',staticTestDummy:'dummy'}[actor.enemyType?.id]|| (actor.isAlly?'soldier':'dummy'));
   const state=SystemCombat.create(key,actor===player?!!actor.armorEquipped:true);
-  // Custom allies use the same class profile and separate armor slots as enemies.
-  if(actor.customCompanion){
+  // A placed unit's edited base defense must affect both factions before armor is applied.
+  if(actor.customCompanion||Number.isFinite(actor.customDefense)){
     const baseDefense=state.profile.body[0],delta=(actor.defense||0)-baseDefense;
     state.profile={...state.profile,body:[actor.defense||0,state.profile.body[1]],
       head:[Math.max(0,state.profile.head[0]+delta),state.profile.head[1]]};
@@ -5401,7 +5428,9 @@ function systemBulletHit(actor,projectile,x,y){
   }
   if(result.damage>0){
     if(actor===player){damagePlayer(result.damage,projectile.angle,x,y,'projectile',projectile.sourceRef,true);}
-    else if(actor.isAlly){damageAlly(actor,result.damage,projectile.angle,projectile.sourceRef,true,region==='head');}
+    else if(actor.isAlly&&!actor.standardAllyAI){
+      damageAlly(actor,result.damage,projectile.angle,projectile.sourceRef,true,region==='head');
+    }
     else damageGuardFromProjectile(actor,projectile,x,y,result.damage);
   }
   return result;
@@ -5473,7 +5502,7 @@ function fireProjectile(muzzleX,muzzleY,angle,ammo,range,owner='player',sourceRe
   const projectile=projectilePool.pop()||{};
   Object.assign(projectile,{
     x:muzzleX,y:muzzleY,originX:muzzleX,originY:muzzleY,angle,owner,sourceRef:sourceRef||(owner==='player'?player:null),ammoId:ammo.id,
-    speed:ammo.projectileSpeed,remaining:range,
+    speed:ammo.projectileSpeed,remaining:teamSandbox.active?Math.hypot(TEAM_FIELD_W,TEAM_FIELD_H)+64:range,
     size:ammo.projectileSize,tail:ammo.projectileTail,
     shotId:intent?.id||++impactShotSerial,headTarget:intent?.target||null,headshot:false,damageScale:intent?.damageScale??1,
     weaponId:intent?.weaponId||sourceRef?.weaponState?.weaponId||sourceRef?.pistolState?.weaponId||(owner==='player'?currentWeaponDef().id:null),
@@ -5496,7 +5525,7 @@ function recycleProjectile(projectile){
 function damageGuardFromProjectile(subject,projectile,x,y,resolvedDamage=null){
   const ammo=AMMO_BY_ID[projectile.ammoId]||AMMO_BY_ID.standard;
   const damage=resolvedDamage??ammo.damage*(projectile.headshot?2:1);
-  if(meleeDummies.includes(subject)){
+  if(meleeDummies.includes(subject)||subject.standardAllyAI){
     const baseBlood=ammo.id==='buckshot'?2:
       (ammo.id==='shot'?3:(isRifle762Ammo(ammo.id)?9:(isRifle556Ammo(ammo.id)?7:6)));
     const bloodCount=subject.hp<=damage?Math.ceil(baseBlood*2.2):baseBlood;
@@ -5692,8 +5721,12 @@ function updateProjectiles(dt){
     let transmitterTarget=null;
     let swordDeflection=false;
     let swordSweep=null;
+    const projectileTeam=teamSandbox.active
+      ?(projectile.owner==='player'?player.battleTeam:projectile.sourceRef?.battleTeam):null;
 
-    if(projectile.owner!=='player'&&projectile.owner!=='ally'){
+    if(teamSandbox.active
+      ?player.hp>0&&!!player.battleTeam&&!!projectileTeam&&projectileTeam!==player.battleTeam
+      :projectile.owner!=='player'&&projectile.owner!=='ally'){
       swordSweep=activeLongswordBulletSweep();
       const swordHit=raySweptLongswordDistance(
         projectile.x,projectile.y,ux,uy,distance,swordSweep
@@ -5713,7 +5746,36 @@ function updateProjectiles(dt){
       swordDeflection=false;
     }
 
-    if(projectile.owner==='player'||projectile.owner==='ally'){
+    if(teamSandbox.active&&(projectileTeam==='blue'||projectileTeam==='red')){
+      const endX=projectile.x+ux*distance,endY=projectile.y+uy*distance;
+      const opponents=projectileTeam==='blue'
+        ?combatSubjectsAlongSegment(projectile.x,projectile.y,endX,endY)
+        :squadAllies;
+      for(const subject of opponents){
+        if(!actorCanReceiveHit(subject)||subject.battleTeam===projectileTeam||
+          subject===projectile.sourceRef||subject===player)continue;
+        let hitDistance=rayActorSpriteDistance(projectile.x,projectile.y,ux,uy,
+          subject,SUBJECT_OCCLUDER_RADIUS,distance);
+        let headHit=false;
+        if(projectile.headTarget===subject){
+          const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,subject);
+          if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
+        }
+        if(hitDistance<distance){distance=hitDistance;target=subject;projectile.headshot=headHit;
+          transmitterTarget=null;swordDeflection=false;}
+      }
+      if(player.hp>0&&player.battleTeam&&player.battleTeam!==projectileTeam){
+        let hitDistance=rayActorSpriteDistance(projectile.x,projectile.y,ux,uy,
+          player,PLAYER_RADIUS,distance);
+        let headHit=false;
+        if(projectile.headTarget===player){
+          const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,player);
+          if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
+        }
+        if(hitDistance<distance){distance=hitDistance;target=player;projectile.headshot=headHit;
+          transmitterTarget=null;swordDeflection=false;}
+      }
+    }else if(projectile.owner==='player'||projectile.owner==='ally'){
       const endX=projectile.x+ux*distance,endY=projectile.y+uy*distance;
       for(const subject of combatSubjectsAlongSegment(projectile.x,projectile.y,endX,endY)){
         if(!actorCanReceiveHit(subject)||subject.isAlly||subject===projectile.sourceRef)continue;
@@ -6524,6 +6586,8 @@ function visibleLivingTeammates(actor){
     if(!mate||mate===actor||mate.hp<=0)continue;
     if(simulationEnemyCanSeePlayer(actor,mate))count++;
   }
+  if(teamSandbox.active&&player.hp>0&&player.battleTeam===actor?.battleTeam&&
+    simulationEnemyCanSeePlayer(actor,player))count++;
   return count;
 }
 function aiRecoveryPolicy(actor,vitality){
@@ -6619,7 +6683,9 @@ function updateVitalTerminal(actor,dt){
     actor.hp=0;
     actor.vitalStumbleUntil=0;
     if(actor===player)beginPlayerDeath('bleeding',null,step,actor.bodyAngle);
-    else if(actor.isAlly){actor.dead=true;actor.deathAngle=actor.bodyAngle;}
+    else if(actor.isAlly&&!actor.standardAllyAI){
+      actor.dead=true;actor.deathAngle=actor.bodyAngle;
+    }
     else finishMeleeDummyDeath(actor,actor.bodyAngle,'bleed');
   }
 }
@@ -6823,6 +6889,7 @@ function updatePlayerDeath(dt){
   player.respawnProtection=Math.max(0,(player.respawnProtection||0)-dt);
   if(!playerDeath.active)return;
   playerDeath.elapsed+=dt;
+  if(teamSandbox.active&&player.battleTeam)return;
   if(playerDeath.elapsed>=4.4){
     const returnToFacilityPrep=!!labMode;
     restartGame();refreshPauseButton();
@@ -7516,7 +7583,7 @@ function speakCombatLine(actor,event,loudness='combat',chance=1){
   return true;
 }
 function soundSourceTeam(source){
-  if(source===player||source==='player')return 'ally';
+  if(source===player||source==='player')return teamSandbox.active&&player.battleTeam==='red'?'enemy':'ally';
   if(source&&source.isAlly)return 'ally';
   if(source&&testSubjects.includes(source))return 'enemy';
   return 'neutral';
@@ -7528,7 +7595,7 @@ function emitSoundEvent(x,y,radius,kind='noise',source='player'){
   if(diagnosticSettings.observerMode&&(source===player||source==='player'))return;
   soundEvents.push({
     id:++soundEventSerial,
-    x,y,radius,kind,source,
+    x,y,radius:(kind==='gunshot'||kind==='plasma')?radius*2:radius,kind,source,
     life:.72,maxLife:.72
   });
   if(soundEvents.length>64)soundEvents.shift();
@@ -8887,9 +8954,13 @@ function firePlasmaPistol(projectileOwner='player',projectileSource=null){
   const obstacleDistance=castObstacleRay(muzzle.x,muzzle.y,muzzle.angle,shotRange,true);
   const impactIntent=firearmImpactIntent(projectileOwner,def,1,projectileSource);
   const targets=[];
-  const hostileTargets=projectileOwner==='enemy'
-    ?[guardHostilePlayerSnapshot||player,...squadAllies]
-    :meleeDummies;
+  const plasmaTeam=teamSandbox.active
+    ?(projectileOwner==='player'?player.battleTeam:projectileSource?.battleTeam):null;
+  const hostileTargets=plasmaTeam==='blue'
+    ?[...simulationEnemies,...(player.battleTeam==='red'&&player.hp>0?[player]:[])]
+    :plasmaTeam==='red'
+      ?[...squadAllies,...(player.battleTeam==='blue'&&player.hp>0?[player]:[])]
+      :projectileOwner==='enemy'?[guardHostilePlayerSnapshot||player,...squadAllies]:meleeDummies;
   for(const dummy of hostileTargets){
     if(dummy===projectileSource)continue;
     if(dummy.hp<=0)continue;
@@ -8925,7 +8996,7 @@ function firePlasmaPistol(projectileOwner='player',projectileSource=null){
     const retention=baseDamage/Math.max(1,legacyMuzzle);
     const plasmaPayload=[70+350*power,40+180*power,10+70*power].map(value=>value*retention);
     const actualTarget=hit.dummy.__actualActor||hit.dummy;
-    const deferredPlayer=!!hit.dummy.__actualActor;
+    const deferredPlayer=actualTarget===player;
     const resolved=deferredPlayer?null:
       systemDirectHit(actualTarget,plasmaPayload,headshot?'head':'body',muzzle.angle,{headMultiplier:2});
     const hitDamage=resolved?.damage??baseDamage*(headshot?2:1);
@@ -8934,7 +9005,8 @@ function firePlasmaPistol(projectileOwner='player',projectileSource=null){
       guardDeferredPlasmaHits.push({target:actualTarget,payload:plasmaPayload,headshot,angle:muzzle.angle,
         x:hitX,y:hitY,power,source:projectileSource,shotId:impactIntent.id});
     }else if(projectileOwner==='enemy'&&actualTarget.isAlly)
-      damageAlly(actualTarget,hitDamage,muzzle.angle,projectileSource,true);
+      damageAlly(actualTarget,hitDamage,muzzle.angle,projectileSource,true,headshot,
+        'plasma',hitX,hitY);
     else damageMeleeDummy(hitDamage,muzzle.angle,hitX,hitY,
       10+Math.round(power*12),'plasma',actualTarget,null,headshot,true);
     if(!deferredPlayer){
@@ -10676,7 +10748,8 @@ function damageGrenadeActor(actor,damage,angle,x,y,fragment=false,blastVictims=n
     damage=hit.damage;
   }
   if(actor===player)damagePlayer(damage,angle,x,y,fragment?'projectile':'explosion',source,resolved);
-  else if(actor.isAlly)damageAlly(actor,damage,angle,source,resolved);
+  else if(actor.isAlly)damageAlly(actor,damage,angle,source,resolved,false,
+    fragment?'bullet':'blunt',x,y);
   else damageMeleeDummy(damage,angle,x,y,fragment?4:12,fragment?'bullet':'blunt',actor,fragment?'fragment':'explosion',false,resolved);
   if(actor.hp<=0&&(!fragment||blastVictims?.has(actor)))dismemberBlastVictim(actor,angle);
 }
@@ -12249,7 +12322,7 @@ function applyMuzzleHeat(x,y,angle,def,owner){
   for(const [target,hit] of hits){
     const amount=damage*(1-.65*hit.distance/range);
     if(target===player)damagePlayer(amount,angle,hit.x,hit.y,'muzzleHeat',owner);
-    else if(target.isAlly)damageAlly(target,amount,angle,owner);
+    else if(target.isAlly)damageAlly(target,amount,angle,owner,false,false,'heat',hit.x,hit.y);
     else if(meleeDummies.includes(target))damageMeleeDummy(amount,angle,hit.x,hit.y,0,'heat',target);
     else{applyVitalDamage(target,Math.max(1,amount-(target.defense||0)));target.hitFlash=.12;}
   }
@@ -12891,6 +12964,10 @@ function drawSquadAllies(corpsePass=null){
     if(ally.hp<=0&&ally.deathMotion?.kind==='blast')continue;
     const point=worldToScreen(ally.x,ally.y);
     if(point.x<-80||point.x>W+80||point.y<-100||point.y>H+80)continue;
+    if(ally.standardAllyAI){
+      drawOneMeleeDummy(ally,simulationEnemyLabel(ally.enemyType));
+      continue;
+    }
     if(ally.airborne){
       // 헬기 아래 로프를 타고 내려오는 동안은 AI/충돌 없이 플레이어 공유 스프라이트만 보인다.
       const dropPoint={x:point.x,y:point.y-(ally.airborneHeight||0)*.34};
@@ -15040,7 +15117,8 @@ function drawMuzzleDirectionGuide(){
 }
 
 function gameplayCrosshairVisible(){
-  return gameStarted&&player.hp>0&&!gamePaused&&!inventory.open&&!simulationControl.open&&!corpseLoot.open;
+  return gameStarted&&player.hp>0&&!gamePaused&&!inventory.open&&!simulationControl.open&&
+    !corpseLoot.open&&!(teamSandbox.active&&teamSandbox.editing);
 }
 let lastAimPointer=null;
 let gameplayPointerLocked=false;
@@ -16778,8 +16856,15 @@ let teamBudgetBlocked=null;
 function teamHasBudget(team,cost){
   return teamBudgetLimits[team]===null||teamBattleCost(team)+cost<=teamBudgetLimits[team];
 }
-const teamSandbox={active:false,objects:[],slots:Array(6).fill(null),selectedSlot:0,tool:'unit',colliders:null};
+const teamSandbox={active:false,objects:[],slots:Array(6).fill(null),playerSlot:null,selectedSlot:0,tool:'unit',colliders:null,deadCamera:null,previewPlayerGear:null};
 const placedTeamActors=new Map();
+function teamPlayerPlacement(){
+  for(const team of ['blue','red']){
+    const spec=teamBattleRoster[team].find(unit=>unit.isPlayer);
+    if(spec)return{team,spec};
+  }
+  return null;
+}
 function syncPlacedTeamActors(){
   const specs=new Set([...teamBattleRoster.blue,...teamBattleRoster.red]);
   for(const [spec,actor] of placedTeamActors)if(!specs.has(spec)){
@@ -16787,12 +16872,15 @@ function syncPlacedTeamActors(){
     surfaceBlood.delete(actor);surfaceBloodLayers.delete(actor);placedTeamActors.delete(spec);
   }
   for(const team of ['blue','red'])teamBattleRoster[team].forEach((spec,i)=>{
+    if(spec.isPlayer)return;
     let actor=placedTeamActors.get(spec);
     if(actor&&(team==='blue'?squadAllies:simulationEnemies).includes(actor))return;
     const x=spec.x??SIMULATION_RANGE.x+(team==='blue'?400:850),y=spec.y??SIMULATION_RANGE.y+220+i*55;
     if(team==='blue'){
-      const saved={...companionMaker};Object.assign(companionMaker,spec);
-      actor=spawnCustomCompanion({x,y});Object.assign(companionMaker,saved);
+      actor=createSimulationEnemy(SIMULATION_ENEMY_TYPES[spec.typeIndex],x,y,i,spec);
+      Object.assign(actor,{hp:spec.hp,maxHp:spec.hp,lastHp:spec.hp,vitality:spec.hp,vitalityMax:spec.hp,
+        defense:spec.defense,isAlly:true,customCompanion:true,standardAllyAI:true});
+      squadAllies.push(actor);
     }else{
       actor=createSimulationEnemy(SIMULATION_ENEMY_TYPES[spec.typeIndex],x,y,i,spec);
       Object.assign(actor,{hp:spec.hp,maxHp:spec.hp,lastHp:spec.hp,vitality:spec.hp,vitalityMax:spec.hp,defense:spec.defense});
@@ -16804,6 +16892,18 @@ function syncPlacedTeamActors(){
     if(actor.meleeEquipped)for(const rig of [actor.knifeRig,actor.swordRig])if(rig)Object.assign(rig,{drawBlend:1,drawTarget:1});
     placedTeamActors.set(spec,actor);
   });
+  const placement=teamPlayerPlacement();
+  if(teamSandbox.active&&teamSandbox.editing){
+    player.hp=placement?.spec.hp||0;
+    if(placement){
+      const spec=placement.spec;
+      player.x=spec.x;player.y=spec.y;player.maxHp=spec.hp;player.defense=spec.defense;
+      player.battleTeam=placement.team;player.armorEquipped=spec.bodyArmor!=='none';
+      const gear=[spec.primary1,spec.primary2,spec.sidearm,spec.melee,spec.grenades].join('|');
+      if(teamSandbox.previewPlayerGear!==gear){applyLaboratoryLoadout(spec);teamSandbox.previewPlayerGear=gear;}
+    }
+    else{player.x=-10000;player.y=-10000;player.battleTeam=null;}
+  }
 }
 const TEAM_UNIT_PLACEMENT_RADIUS=16;
 function teamUnitTouchesObject(x,y,object,radius=TEAM_UNIT_PLACEMENT_RADIUS){
@@ -16828,6 +16928,7 @@ function teamObjectPlacementClear(object,ignoreObject=null){
 function placeTeamUnit(team,x,y,spec=simulationSpecification(),deferSync=false){
   const list=teamBattleRoster[team];
   if(!list)return false;
+  if(spec.isPlayer&&teamPlayerPlacement())return false;
   if(!teamHasBudget(team,teamUnitCost(spec))){teamBudgetBlocked=team;return false;}
   teamBudgetBlocked=null;
   x=clamp(x,36,TEAM_FIELD_W-36);
@@ -16843,6 +16944,10 @@ function simulationSpecification(){
   for(const key of ['typeIndex','hp','defense','bodyArmor','headArmor','primary1','primary2','sidearm','melee','grenades'])
     if(c[key]!==undefined)spec[key]=c[key];
   return spec;
+}
+function selectedTeamPlacementSpec(){
+  return teamSandbox.selectedSlot==='player'?teamSandbox.playerSlot:
+    teamSandbox.slots[teamSandbox.selectedSlot]||simulationSpecification();
 }
 function simulationTeamAction(kind){
   const control=simulationControl.companionMode?companionMaker:simulationControl;
@@ -16882,7 +16987,7 @@ function simulationTeamAction(kind){
   if(!teamBattleRoster.blue.length||!teamBattleRoster.red.length){window.alert('청팀과 홍팀에 병종을 먼저 추가하세요.');return true;}
   if(!teamHasBudget('blue',0)||!teamHasBudget('red',0)){window.alert('군비 상한을 넘은 팀이 있습니다. 병종을 줄이거나 상한을 높이세요.');return true;}
   syncPlacedTeamActors();
-  diagnosticSettings.observerMode=true;resetObserverAwareness();
+  diagnosticSettings.observerMode=!teamPlayerPlacement();resetObserverAwareness();
   const blue=squadAllies.filter(a=>a.customCompanion&&a.hp>0);
   for(const actor of [...blue,...simulationEnemies]){
     // A new battle starts with no knowledge of the other team's positions.
@@ -16893,7 +16998,7 @@ function simulationTeamAction(kind){
       senseTimer:0,targetSenseTimer:0,behavior:'idle',decisionTimer:0});
     actor.navPath=[];actor.navIndex=0;actor.navGoalX=null;actor.navGoalY=null;
   }
-  player.x=SIMULATION_RANGE.x+625;player.y=SIMULATION_RANGE.y+400;
+  if(!teamPlayerPlacement()){player.x=-10000;player.y=-10000;player.hp=0;}
   simulationControl.open=false;
   return true;
 }
@@ -16914,41 +17019,12 @@ function spawnCustomCompanion(placement=null){
   }
   if(!spawn)return false;
   const type=SIMULATION_ENEMY_TYPES[companionMaker.typeIndex];
-  const ally=Object.assign(createSimulationEnemy(type,spawn.x,spawn.y,squadAllies.length,companionMaker),createSquadAlly(spawn.x,spawn.y));
-  Object.assign(ally,{customCompanion:true,customEnemy:false,simulationEnemy:false,isAlly:true,armed:true,initialExit:false,
-    hp:companionMaker.hp,maxHp:companionMaker.hp,lastHp:companionMaker.hp,defense:companionMaker.defense,
-    enemyKind:type.id,enemyType:type,systemProfileId:type.id,systemCombat:null,
-    loadout:{...companionMaker},activePrimary:0,bodyAngle:0,angle:0,headAngle:0,weaponAngle:0,aimAngle:0,lastSeenAngle:0,
-    meleeAimMode:null,meleeAimAngle:0,
-    inventoryMagazines:[],inventoryLoose:{standard:0,tracer:0,shot:0,buckshot:36,slug:0,rifle556:0,rifle762:0},
-    selectedMagazineByType:{},state:'idle',targetRef:null,cachedSeesPlayer:false});
-  ally.vitalityMax=ally.vitality=ally.maxHp;ally.energy=100;ally.adrenaline=0;ally.lastDamageAge=99;ally.bleedTime=0;
-  ally.primarySlots=[companionMaker.primary1,companionMaker.primary2].map(id=>{
-    if(id==='none')return null;
-    const def=WEAPON_BY_ID[id],ammo=companionAmmoId(id);
-    const state=createWeaponState(def,createMagazine(def.magazineType,def.magSize,Array(def.magSize).fill(ammo)));
-    if(def.detachableMagazine!==false)for(let i=0;i<2;i++)ally.inventoryMagazines.push(createMagazine(def.magazineType,def.magSize,Array(def.magSize).fill(ammo)));
-    return state;
-  });
-  // Independent slot objects even when both slots contain the same model.
-  ally.weaponState=ally.primarySlots[0];ally.weaponStates={};
-  const side=WEAPON_BY_ID[companionMaker.sidearm];
-  ally.storedSidearm=side?createWeaponState(side,createMagazine(side.magazineType,side.magSize,Array(side.magSize).fill(companionAmmoId(companionMaker.sidearm)))):null;
-  if(side&&!side.plasma)for(let i=0;i<3;i++)ally.inventoryMagazines.push(createMagazine(side.magazineType,side.magSize,Array(side.magSize).fill(companionAmmoId(companionMaker.sidearm))));
-  ally.weaponState=ally.primarySlots.find(Boolean)||ally.storedSidearm;
-  const unarmed=!ally.weaponState;
-  if(unarmed){ally.weaponState=createWeaponState(WEAPON_BY_ID.pistol,createMagazine('pistol22',10,[]));ally.weaponState.chamberRound=null;ally.weaponState.noEquipment=true;}
-  ally.activePrimary=ally.primarySlots.indexOf(ally.weaponState);
-  ally.knifeRig=createIndependentKnifeRig();
-  ally.swordRig=createIndependentSwordRig();
-  ally.meleeEquipped=unarmed;ally.meleeCooldown=0;ally.followBearing=Math.random()*Math.PI*2;
-  ally.fistRig={...meleeState,active:true,weapon:'fists',attack:null};
-  ally.fistMotion={...meleeMotion,extension:0,extensionVelocity:0};
-  ally.gunMeleeRig={pistol:{...pistolMelee,attack:null,queuedSecond:false,secondWindow:0},smg:{...smgMelee,attack:null,recovery:0},rifle:{...rifleMelee,attack:null,recovery:0,secondWindow:0},shotgun:{...shotgunMelee,attack:null,recovery:0}};
-  const combat=systemActorState(ally);
-  combat.vest=SystemCombat.armor(ENEMY_BODY_ARMORS[companionMaker.bodyArmor]||null);
-  combat.helmet=SystemCombat.armor(ENEMY_HEAD_ARMORS[companionMaker.headArmor]||null);
-  ally.bodyArmorId=companionMaker.bodyArmor;ally.headArmorId=companionMaker.headArmor;
+  const ally=createSimulationEnemy(type,spawn.x,spawn.y,squadAllies.length,companionMaker);
+  Object.assign(ally,{customCompanion:true,standardAllyAI:true,isAlly:true,initialExit:false,
+    hp:companionMaker.hp,maxHp:companionMaker.hp,lastHp:companionMaker.hp,
+    vitality:companionMaker.hp,vitalityMax:companionMaker.hp,defense:companionMaker.defense,
+    bodyAngle:0,angle:0,headAngle:0,weaponAngle:0,aimAngle:0,lastSeenAngle:0,
+    targetRef:null,combatTarget:null,cachedSeesPlayer:false});
   syncGuardWeaponAliases(ally);squadAllies.push(ally);return ally;
 }
 function companionLoaded(ally){
@@ -16986,7 +17062,7 @@ function updateCompanionEquipmentSwitch(ally,dt){
   if(progress>=1){ally.equipmentTransition=null;ally.weaponDrawActive=false;}
 }
 function aiCombatReloadGoal(actor){
-  const target=actor.customCompanion?actor.targetRef:actor.combatTarget;
+  const target=actor.customCompanion&&!actor.standardAllyAI?actor.targetRef:actor.combatTarget;
   if(!actor.cachedSeesPlayer||!target||target.hp<=0)return 5;
   const kind=target.enemyKind||target.enemyType?.id;
   if(kind==='researcher'||kind==='guard')return 1;
@@ -16999,7 +17075,7 @@ function needsQuietReload(ally,state){
   const count=(state.chamberRound?1:0)+(state.magazine?.rounds.length||0);
   // Losing a target briefly must not cost a nearly full magazine or
   // trigger a detour to service a holstered automatic weapon.
-  if(ally.customCompanion&&def.automatic&&count>0){
+  if(ally.customCompanion&&!ally.standardAllyAI&&def.automatic&&count>0){
     return count*3<=def.magSize&&(ally.quietReloadTime||0)>=3;
   }
   return count<def.magSize;
@@ -17007,7 +17083,7 @@ function needsQuietReload(ally,state){
 function maintainCompanionWeapon(ally,peaceful){
   if(ally.equipmentTransition)return;
   const s=ally.weaponState,d=WEAPON_BY_ID[s.weaponId];
-  const target=ally.customCompanion?ally.targetRef:ally.combatTarget;
+  const target=ally.customCompanion&&!ally.standardAllyAI?ally.targetRef:ally.combatTarget;
   const distance=target?.hp>0?Math.hypot(target.x-ally.x,target.y-ally.y):Infinity;
   if(!Number.isFinite(ally.closeSwitchDistance)||target!==ally.closeSwitchTarget){
     ally.closeSwitchTarget=target;ally.closeSwitchDistance=100+Math.random()*50;
@@ -17026,7 +17102,7 @@ function maintainCompanionWeapon(ally,peaceful){
       ally.tacticalSidearm=false;beginCompanionEquipmentSwitch(ally,side,false);return;
     }
   }
-  const combat=!peaceful&&!!(ally.customCompanion?ally.targetRef?.hp>0:ally.combatTarget?.hp>0);
+  const combat=!peaceful&&!!(ally.customCompanion&&!ally.standardAllyAI?ally.targetRef?.hp>0:ally.combatTarget?.hp>0);
   const threatGoal=aiCombatReloadGoal(ally);
   if(peaceful){ally.tacticalRetreat=false;ally.tacticalSidearm=false;}
   if(s.reloading||s.pumpActive||s.thermalLock>0)return;
@@ -17250,7 +17326,7 @@ function actorSwordDamagePayload(attacker,weaponId,charge,rush,target,headshot){
     ? .45*(attacker.enemyType?.meleeDamageScale||.65) : 1;
   const rushScale=hostile&&!playerStrength?Math.min(rush,1.25):rush;
   const payload=normal.map((value,index)=>(value+(charged[index]-value)*charge)*rushScale*scale);
-  if(hostile&&!playerStrength&&(target===player||target?.isAlly)){
+  if(hostile&&!playerStrength&&(teamSandbox.active||target===player||target?.isAlly)){
     const headMultiplier=headshot?2+charge:1;
     const ceiling=(target.maxHp||target.hp||1000)*.42;
     const raw=payload.reduce((sum,value)=>sum+value,0)*headMultiplier;
@@ -17266,8 +17342,12 @@ function enemySwordHeadshot(enemy,target,state,phase,blade,previous){
   return phase<=.40&&swordSweepHitsHead(target,blade,previous);
 }
 function enemySwordCleaveTargets(enemy){
-  if(teamSandbox.active)return enemy.battleTeam==='blue'?simulationEnemies:
-    squadAllies.filter(actor=>actor.customCompanion);
+  if(teamSandbox.active){
+    const opponents=enemy.battleTeam==='blue'?simulationEnemies.slice():
+      squadAllies.filter(actor=>actor.customCompanion);
+    if(player.hp>0&&player.battleTeam&&player.battleTeam!==enemy.battleTeam)opponents.push(player);
+    return opponents;
+  }
   return enemy.customCompanion?simulationEnemies:[player,...squadAllies];
 }
 function updateCustomEnemyMelee(enemy,dt,target,sees){
@@ -17363,7 +17443,8 @@ function updateCustomEnemyMelee(enemy,dt,target,sees){
       if(damage>0){
         if(victim===player)damagePlayer(damage,travelAngle,contact.point.x,contact.point.y,
           'melee',enemy,true,headshot?'decapitate':'split',hitMultiplier<1);
-        else if(victim.isAlly)damageAlly(victim,damage,travelAngle,enemy,true,headshot);
+        else if(victim.isAlly&&!victim.standardAllyAI)
+          damageAlly(victim,damage,travelAngle,enemy,true,headshot,'bladeHeavy',contact.point.x,contact.point.y);
         else withGuardWeaponContext(enemy,()=>damageMeleeDummy(damage,travelAngle,contact.point.x,contact.point.y,
           victim.hp<=damage?60:28+sample.charge*24,'bladeHeavy',victim,null,headshot,true));
         if(victim.hp>0){
@@ -17437,7 +17518,8 @@ function updateCustomEnemyMelee(enemy,dt,target,sees){
   if(damage>0){
     if(target===player)damagePlayer(damage,angle,target.x,target.y,'melee',enemy,true,null,
       guardOutcome==='weakParry'||guardOutcome==='partial');
-    else if(target.isAlly)damageAlly(target,damage,angle,enemy,true);
+    else if(target.isAlly&&!target.standardAllyAI)
+      damageAlly(target,damage,angle,enemy,true,false,'bladeSlash',target.x,target.y);
     else withGuardWeaponContext(enemy,()=>damageMeleeDummy(damage,angle,target.x,target.y,
       target.hp<=damage?28:14,'bladeSlash',target,null,false,true));
     const force=knife?22:42;
@@ -17983,7 +18065,8 @@ function createSimulationEnemy(type,x,y,index,loadout=simulationControl){
     syringes:['researcher','guard'].includes(type.id)?1:2,
     grenadeCount:clamp(Math.floor(loadout.grenades??(['soldier','riot','incompleteSuper','superSoldier'].includes(type.id)?3:0)),0,5),
     grenadeLoot:0,grenadeWindup:0,grenadeTargetX:null,grenadeTargetY:null,lastGrenadeSightAt:-Infinity,
-    defense:type.defense||0,
+    defense:loadout.defense??type.defense??0,
+    customDefense:Number.isFinite(loadout.defense)?loadout.defense:null,
     hp:type.hp,maxHp:type.hp,lastHp:type.hp,vitalityMax:type.hp,vitality:type.hp,
     energy:100,adrenaline:0,lastDamageAge:99,bleedTime:0,
     armed:!weaponState.noEquipment,unarmed:!!weaponState.noEquipment,
@@ -18043,6 +18126,54 @@ function createSimulationEnemy(type,x,y,index,loadout=simulationControl){
   enemy.bodyArmorId=loadout.bodyArmor;enemy.headArmorId=loadout.headArmor;
   return enemy;
 }
+function ensureStandardSquadAlly(ally){
+  if(!ally||ally.standardAllyAI||ally.airborne)return;
+  const previous={...ally};
+  const loadout={primary1:'smg',primary2:'shotgun',sidearm:'pistol',melee:'none',
+    bodyArmor:'none',headArmor:'none',grenades:0,defense:previous.defense};
+  Object.assign(ally,createSimulationEnemy(SIMULATION_ENEMY_TYPES[2],previous.x,previous.y,
+    Number(previous.allyId)||0,loadout));
+  for(const key of ['allyId','role','moveSpeed','followSlot','formationAngle','formationRing',
+    'formationBias','initialExit','exitLaneY','holdOutsideY','holdOutsideUntilPlayerExits',
+    'labDefense','airborne','airborneHeight','roamX','roamY','roamTimer'])
+    if(key in previous)ally[key]=previous[key];
+  const originalGear=previous.weaponStates;
+  ally.weaponStates=originalGear;
+  ally.primarySlots=[originalGear.smg,originalGear.shotgun];
+  ally.storedSidearm=originalGear.pistol;
+  ally.weaponState=previous.weaponState||originalGear.smg;
+  ally.activePrimary=ally.primarySlots.indexOf(ally.weaponState);
+  ally.pistolState=ally.weaponState;
+  ally.inventoryMagazines=ally.pistolMagazines=previous.inventoryMagazines;
+  ally.inventoryLoose=previous.inventoryLoose;
+  ally.selectedMagazineByType=previous.selectedMagazineByType;
+  ally.hp=previous.hp;ally.maxHp=previous.maxHp;ally.lastHp=previous.hp;
+  ally.vitality=previous.vitality;ally.vitalityMax=previous.vitalityMax;
+  ally.defense=previous.defense;ally.customDefense=previous.defense;
+  ally.syringes=previous.syringes;
+  ally.bodyAngle=previous.angle;ally.headAngle=previous.angle;
+  ally.angle=previous.angle;ally.weaponAngle=previous.aimAngle;ally.aimAngle=previous.aimAngle;
+  ally.combatTarget=null;ally.targetRef=null;
+  ally.isAlly=true;ally.customCompanion=true;ally.standardAllyAI=true;
+  ally.systemCombat=null;
+  const combat=systemActorState(ally);
+  combat.vest=null;combat.helmet=null;
+  syncGuardWeaponAliases(ally);
+}
+function standardAllyNavigationGoal(ally){
+  if(ally.initialExit){
+    if(ally.x>=520&&!pointInRect(ally.x,ally.y,PREP_ROOM))ally.initialExit=false;
+    else return{x:ally.x>=478?548:ally.x>=404?500:414,y:ally.exitLaneY||600};
+  }
+  if(ally.holdOutsideUntilPlayerExits){
+    if(pointInRect(player.x,player.y,PREP_ROOM))
+      return{x:575,y:ally.holdOutsideY||ally.exitLaneY||600};
+    ally.holdOutsideUntilPlayerExits=false;
+  }
+  if(labEntryUnlocked&&assignedEntryAllies.includes(ally))return{x:LAB_ENTRANCE.x,y:LAB_ENTRANCE.y};
+  if(ally.labDefense)return labDefenseAnchorFor(ally);
+  return allyFormationAnchor(ally);
+}
 function spawnSimulationWave(){
   clearSimulationEnemies();
   const type=SIMULATION_ENEMY_TYPES[simulationControl.typeIndex];
@@ -18061,8 +18192,11 @@ function spawnSimulationWave(){
   return simulationEnemies;
 }
 
+function playerMeleeTargets(){
+  return teamSandbox.active&&player.battleTeam==='red'?squadAllies:meleeDummies;
+}
 function firstTouchedMeleeDummy(x,y,radius){
-  return meleeDummies.find(dummy=>circleTouchesMeleeActorSprite(x,y,radius,dummy))||null;
+  return playerMeleeTargets().find(dummy=>circleTouchesMeleeActorSprite(x,y,radius,dummy))||null;
 }
 
 function firstTouchedMeleeDummyAlongSegment(ax,ay,bx,by,radius){
@@ -19641,7 +19775,7 @@ function sweptBladeContacts(blade,previous,radius,minAlong=0,maxAlong=1){
     const endSegment=Math.floor(segments*maxAlong);
     for(let s=startSegment;s<=endSegment;s++){
       const point=lerpPoint(base,tip,s/segments);
-      for(const target of meleeDummies){
+      for(const target of playerMeleeTargets()){
         if(!actorCanReceiveHit(target)||seen.has(target))continue;
         if(circleTouchesMeleeActorSprite(point.x,point.y,radius,target)){
           seen.add(target);contacts.push({
@@ -24565,6 +24699,9 @@ function updateSimulationEnemyReload(enemy,dt){
 
 function fireSimulationEnemyPistol(enemy){
   const state=enemy.pistolState;
+  if(teamSandbox.active&&(!enemy.combatTarget||enemy.combatTarget.battleTeam===enemy.battleTeam))return false;
+  if(enemy.isAlly&&(!enemy.combatTarget||enemy.combatTarget.isAlly||
+    enemy.combatTarget===player&&!(teamSandbox.active&&player.battleTeam==='red')))return false;
   if(!enemy.armed||enemy.hp<=0||(enemy.combatTarget||player).hp<=0||!state||state.reloading||
     flashAimBlocked(enemy)||((enemy.sprintBlend||0)>.12&&!enemy.grenadeEscape?.hipFire)||
     shouldEnemyHoldFire(enemy.combatTarget||player,enemy))return false;
@@ -24576,7 +24713,8 @@ function fireSimulationEnemyPistol(enemy){
   state.accuracyBloom=Math.max(state.accuracyBloom||0,
     def.accuracyBase*Math.max(0,enemy.enemyType.accuracyScale-1),enemy.closeCombatSpread||0);
   const deferredStart=guardDeferredPlasmaHits.length;
-  const fired=withGuardWeaponContext(enemy,()=>firePistol(isDoubleBarrelId(def.id)?state.shotgunNextBarrel:null,'enemy',enemy));
+  const fired=withGuardWeaponContext(enemy,()=>firePistol(isDoubleBarrelId(def.id)?state.shotgunNextBarrel:null,
+    enemy.isAlly?'ally':'enemy',enemy));
   if(def.plasma&&guardDeferredPlasmaHits.length>deferredStart){
     const hits=guardDeferredPlasmaHits.splice(deferredStart);
     for(const hit of hits){
@@ -24610,7 +24748,7 @@ function simulationEnemySightReach(angle,enemy,adsOverride=null){
   const cx=Math.abs(Math.cos(angle)),sy=Math.abs(Math.sin(angle));
   const horizontal=cx>.0001?GAME_VIEW_SIZE*.5/(zoom*cx):Infinity;
   const vertical=sy>.0001?GAME_VIEW_SIZE*.5/(zoom*sy):Infinity;
-  return Math.max(0,Math.min(FOV_RADIUS,lead+Math.min(horizontal,vertical))-(enemy.customCompanion?0:24));
+  return Math.max(0,Math.min(FOV_RADIUS,lead+Math.min(horizontal,vertical))-(enemy.customCompanion&&!enemy.standardAllyAI?0:24));
 }
 
 function simulationEnemyCanSeePlayer(enemy,target=enemy.combatTarget||player,trackingRange=0){
@@ -24734,7 +24872,7 @@ const AI_AIM_PROFILES={
   companion:{cursorSpeed:330,wobbleAngle:.024,wobbleRate:1.12,leadTime:.18,bodyLock:.20,fireAcquire:.10,headRise:.52}
 };
 function simulationAIAimProfile(enemy){
-  if(enemy?.customCompanion)return AI_AIM_PROFILES.companion;
+  if(enemy?.customCompanion&&!enemy.standardAllyAI)return AI_AIM_PROFILES.companion;
   return AI_AIM_PROFILES[enemy?.enemyKind||enemy?.enemyType?.id]||AI_AIM_PROFILES.guard;
 }
 function simulationEnemyTurnRate(){
@@ -25386,7 +25524,11 @@ function updateSimulationEnemyCloseCombat(enemy,dt,distance,seesPlayer,targetAng
         enemy.meleeCooldown=Math.max(enemy.meleeCooldown||0,.18);
       }
     }
-    else{damageAlly(target,amount,enemy.bodyAngle,enemy);moveSandboxDummy(target,Math.cos(enemy.bodyAngle)*push,Math.sin(enemy.bodyAngle)*push);}
+    else{
+      if(target.standardAllyAI)
+        damageMeleeDummy(amount,enemy.bodyAngle,point.x,point.y,null,'blunt',target,'fist');
+      else damageAlly(target,amount,enemy.bodyAngle,enemy,false,false,'blunt',point.x,point.y);
+      moveSandboxDummy(target,Math.cos(enemy.bodyAngle)*push,Math.sin(enemy.bodyAngle)*push);}
   };
   enemy.meleeCooldown=Math.max(0,(enemy.meleeCooldown||0)-dt);
   if(enemy.armed&&!enemy.meleeEquipped){
@@ -25536,7 +25678,7 @@ function simulationCrowdSteering(enemy,dt){
   const fx=Math.cos(goalAngle),fy=Math.sin(goalAngle);
   const orderingActive=!!(enemy.cachedSeesPlayer||remembered||heard);
   for(const other of nearbySimulationBodies(enemy,radius)){
-    if(other.isAlly)continue;
+    if(teamSandbox.active?other.battleTeam!==enemy.battleTeam:other.isAlly!==enemy.isAlly)continue;
     const dx=enemy.x-other.x,dy=enemy.y-other.y,d2=dx*dx+dy*dy;
     if(d2<.001||d2>=radius*radius)continue;
     const d=Math.sqrt(d2),pressure=(radius-d)/radius;
@@ -25669,7 +25811,7 @@ function planGrenadeEscape(actor){
     actor.grenadeEscape=plan={source:focus.g,ready,next:ready>lightingTime?Math.min(ready,lightingTime+.1):lightingTime+.1,
       active:lightingTime>=ready,angle:null,trackedTarget:tracked?plan.trackedTarget:null,
       trackingRange:tracked?plan.trackingRange:0};
-    const opponent=actor.isAlly?actor.targetRef:actor.combatTarget;
+    const opponent=actor.isAlly&&!actor.standardAllyAI?actor.targetRef:actor.combatTarget;
     if(superActor&&actor.cachedSeesPlayer&&opponent?.hp>0){
       const bearing=Math.atan2(opponent.y-actor.y,opponent.x-actor.x);
       if(plan.trackedTarget!==opponent)plan.trackingRange=0;
@@ -25711,7 +25853,7 @@ function avoidLiveGrenades(actor,dt){
   actor.grenadeAction=null;actor.grenadeRetreat=null;actor.grenadeWindup=0;
   actor.meleeAttack=null;actor.pistolMeleeAttack=null;actor.aiMeleeRush=null;
   const moving=plan.angle!=null;
-  if(actor.isAlly)actor.sprinting=moving;
+  if(actor.isAlly&&!actor.standardAllyAI)actor.sprinting=moving;
   const target=plan.trackedTarget;
   const engaged=actor.armed&&!actor.meleeEquipped&&target?.hp>0;
   // Keep an already spotted target when lowering the sights shrinks the view.
@@ -25722,7 +25864,7 @@ function avoidLiveGrenades(actor,dt){
   actor.sprintBlend=(actor.sprintBlend||0)+((moving?1:0)-(actor.sprintBlend||0))*Math.min(1,dt*12);
   let moved=0;
   if(moving){
-    const speed=actor.isAlly?companionMovementSpeed(actor,true):simulationEnemyMovementSpeed(actor,'melee',true);
+    const speed=actor.isAlly&&!actor.standardAllyAI?companionMovementSpeed(actor,true):simulationEnemyMovementSpeed(actor,'melee',true);
     const step=speed*dt*(isCriticallyWoundedEnemy(actor)?.3:1);
     if(!plan.hipFire)updateSimulationEnemyAimMotion(actor,engaged?actor.bodyAngle:plan.angle,simulationEnemyTurnRate(actor,200),dt);
     moved=moveSimulationEnemyWithRecovery(actor,Math.cos(plan.angle)*step,Math.sin(plan.angle)*step,dt);
@@ -25745,10 +25887,10 @@ function updateGrenadeEscapeFire(actor,target,dt){
   const state=actor.weaponState,def=WEAPON_BY_ID[state.weaponId];
   if(!def||actor.equipmentTransition||state.reloading||!companionLoaded(actor)||
     actor.reactionTimer>0||def.grenadeLauncher&&distance<=155||
-    (actor.isAlly?actor.shotCooldown>0||actor.burstRest>0:actor.fireTimer>0)||
+    (actor.isAlly&&!actor.standardAllyAI?actor.shotCooldown>0||actor.burstRest>0:actor.fireTimer>0)||
     !simulationEnemyAimReadiness(actor,angle,distance<270,distance>390,distance).ready||
     lineBlocked(actor.x,actor.y,target.x,target.y))return;
-  if(actor.isAlly){
+  if(actor.isAlly&&!actor.standardAllyAI){
     if(companionNeedsBurstRest(actor,def,distance)){
       actor.burstRest=.22+Math.random()*.18;actor.burstShots=0;return;
     }
@@ -25798,7 +25940,7 @@ function updateEnemyGrenadeThrow(enemy,dt){
   if((enemy.disabledUntil||0)>lightingTime){enemy.grenadeAction=null;enemy.grenadeRetreat=null;enemy.grenadeWindup=0;return false;}
   if(enemy.grenadeRetreat&&!enemy.grenadeAction){
     const goal=enemy.grenadeRetreat;
-    const opponent=enemy.isAlly?enemy.targetRef:enemy.combatTarget;
+    const opponent=enemy.isAlly&&!enemy.standardAllyAI?enemy.targetRef:enemy.combatTarget;
     if(lightingTime>goal.until||Math.hypot(goal.x-enemy.x,goal.y-enemy.y)<18||
       (enemy.cachedSeesPlayer&&opponent&&Math.hypot(enemy.x-opponent.x,enemy.y-opponent.y)<AI_GUN_MELEE_RANGE)){
       enemy.grenadeRetreat=null;return false;
@@ -25841,17 +25983,21 @@ function drawAIGrenade(actor){
   withActorOutfit(actor,()=>drawGrenadePlayer(actor.grenadeAction,actor));
 }
 function updateSimulationEnemies(frameDt){
-  simulationPathBudget=teamSandbox.active?Math.max(4,Math.ceil(simulationEnemies.length/8)):2;
+  if(!teamSandbox.active)for(const ally of squadAllies)ensureStandardSquadAlly(ally);
+  const activeEnemies=teamSandbox.active
+    ?simulationEnemies.concat(squadAllies.filter(actor=>actor.customCompanion))
+    :simulationEnemies.concat(squadAllies.filter(actor=>actor.standardAllyAI&&!actor.airborne));
+  simulationPathBudget=teamSandbox.active?Math.max(4,Math.ceil(activeEnemies.length/8)):2;
   simulationControl.flash=Math.max(0,simulationControl.flash-frameDt);
   separateSimulationBodies();
   simulationBodyGridActive=true;
-  for(const enemy of simulationEnemies){
+  for(const enemy of activeEnemies){
     let dt=frameDt;
     enemy.shoulderImpactTime=Math.max(0,(enemy.shoulderImpactTime||0)-dt);
     if(isSuperPhysiology(enemy))updatePhysiologyResources(enemy,dt);
     updateMeleeDummyBleeding(enemy,dt);
     updateVitalTerminal(enemy,dt);
-    if(enemy.hp>0&&updateAIInjection(enemy,dt,player)){
+    if(enemy.hp>0&&updateAIInjection(enemy,dt,enemy.combatTarget||player)){
       advanceShoulderImpactMotion(enemy,dt);
       continue;
     }
@@ -25926,17 +26072,24 @@ function updateSimulationEnemies(frameDt){
       continue;
     }
     enemy.targetSenseTimer=(enemy.targetSenseTimer||0)-dt;
-    if(enemy.targetSenseTimer<=0||!enemy.combatTarget||enemy.combatTarget.hp<=0){
+    if(enemy.targetSenseTimer<=0||enemy.combatTarget&&enemy.combatTarget.hp<=0){
       let next=enemy.combatTarget?.hp>0&&simulationEnemyCanSeePlayer(enemy,enemy.combatTarget)?enemy.combatTarget:null;
       if(!next){
         let bestDistance=Infinity;
-        for(const actor of [player,...squadAllies]){
+        const opponents=teamSandbox.active
+          ?(enemy.battleTeam==='blue'?simulationEnemies.slice():squadAllies.filter(actor=>actor.customCompanion))
+          :enemy.isAlly?testSubjects.filter(actor=>!actor.isAlly&&!shootingRangeDummies.includes(actor))
+          :[player,...squadAllies];
+        if(teamSandbox.active&&player.hp>0&&player.battleTeam&&player.battleTeam!==enemy.battleTeam)
+          opponents.push(player);
+        for(const actor of opponents){
           if(actor.hp<=0)continue;
           const distance=(actor.x-enemy.x)**2+(actor.y-enemy.y)**2;
           if(distance<bestDistance&&simulationEnemyCanSeePlayer(enemy,actor)){next=actor;bestDistance=distance;}
         }
       }
-      next=next||(enemy.combatTarget?.hp>0?enemy.combatTarget:player);
+      next=next||(enemy.combatTarget?.hp>0?enemy.combatTarget:
+        teamSandbox.active||enemy.isAlly?null:player);
       if(next!==enemy.combatTarget){enemy.cachedSeesPlayer=false;enemy.senseTimer=0;}
       enemy.combatTarget=next;enemy.targetSenseTimer=.20+Math.random()*.10;
     }
@@ -25953,7 +26106,7 @@ function updateSimulationEnemies(frameDt){
       if(heardSound&&!enemy.heardUncertain&&(heardSound.kind==='gunshot'||heardSound.kind==='plasma')){
         shareSimulationIntel(enemy,'sound',enemy.heardX,enemy.heardY);
       }
-      seesPlayer=simulationEnemyCanSeePlayer(enemy);
+      seesPlayer=!!enemy.combatTarget&&simulationEnemyCanSeePlayer(enemy,enemy.combatTarget);
       enemy.cachedSeesPlayer=seesPlayer;
       if(seesPlayer&&!previouslySawPlayer&&(enemy.visualMemory||0)<=0){
         enemy.reactionTimer=Math.max(enemy.reactionTimer||0,enemy.enemyType.reactionDelay||0);
@@ -26048,7 +26201,7 @@ function updateSimulationEnemies(frameDt){
         ?normAngle(enemy.lastSeenAngle+Math.sin(enemy.scanPhase*1.7)*.92)
         :heardAngle)
       :normAngle(enemy.lastSeenAngle+Math.sin(enemy.scanPhase)*.34));
-    const lookAngle=baseLookAngle;
+    let lookAngle=baseLookAngle;
     enemy.strafeTimer-=dt;
     if(enemy.strafeTimer<=0){
       refreshSimulationMovementIntent(enemy);
@@ -26104,6 +26257,17 @@ function updateSimulationEnemies(frameDt){
         (enemy.pistolState?.reloading?RELOAD_MOVE_MULTIPLIER:1);
       moveSimulationEnemyWithRecovery(enemy,mx/length*speed*dt,my/length*speed*dt,dt);
       moved=Math.hypot(enemy.x-beforeX,enemy.y-beforeY);
+    }else if(enemy.isAlly&&!teamSandbox.active&&!investigating){
+      const goal=standardAllyNavigationGoal(enemy),gap=Math.hypot(goal.x-enemy.x,goal.y-enemy.y);
+      if(gap>32){
+        const route=simulationNavigationDirection(enemy,goal.x,goal.y,dt);
+        const running=gap>560&&!enemy.weaponState?.reloading;
+        const speed=simulationEnemyMovementSpeed(enemy,'search',running);
+        const beforeX=enemy.x,beforeY=enemy.y;
+        if(!route.waiting)moveSimulationEnemyWithRecovery(enemy,route.x*speed*dt,route.y*speed*dt,dt);
+        moved=Math.hypot(enemy.x-beforeX,enemy.y-beforeY);
+        lookAngle=Math.atan2(goal.y-enemy.y,goal.x-enemy.x);
+      }
     }else if(investigating&&heardDistance>34){
       // 보이지 않는 목표를 향해 쏘지는 않고, 마지막으로 들린 위치까지만 확인하러 간다.
       const baseSpeed=simulationEnemyMovementSpeed(enemy,'search',!!sprintTarget);
@@ -26586,8 +26750,14 @@ function drawSideMinimap(x,width,contentBottom){
   ctx.drawImage(m.layer,mx,y,size,size);
   ctx.beginPath();ctx.rect(mx,y,size,size);ctx.clip();
   const point=a=>({x:mx+clamp(m.ox+a.x*m.scale,3,size-3),y:y+clamp(m.oy+a.y*m.scale,3,size-3)});
-  for(const a of simulationEnemies){if(a.hp<=0||a.dead)continue;const p=point(a);ctx.fillStyle='#ff8474';ctx.beginPath();ctx.arc(p.x,p.y,2.2,0,Math.PI*2);ctx.fill();}
-  for(const a of squadAllies){if(a.hp<=0||a.dead)continue;const p=point(a);ctx.fillStyle='#83b9db';ctx.fillRect(p.x-1.5,p.y-1.5,3,3);}
+  const teamMode=teamSandbox.active&&!!player.battleTeam&&!teamSandbox.editing;
+  const opponents=teamMode&&player.battleTeam==='red'?squadAllies:simulationEnemies;
+  const teammates=teamMode&&player.battleTeam==='red'?simulationEnemies:squadAllies;
+  for(const a of opponents){
+    if(a.hp<=0||a.dead||teamMode&&!teamPlayerCanSee(a))continue;
+    const p=point(a);ctx.fillStyle='#ff8474';ctx.beginPath();ctx.arc(p.x,p.y,2.2,0,Math.PI*2);ctx.fill();
+  }
+  for(const a of teammates){if(a.hp<=0||a.dead)continue;const p=point(a);ctx.fillStyle='#83b9db';ctx.fillRect(p.x-1.5,p.y-1.5,3,3);}
   const p=point(player);ctx.translate(p.x,p.y);ctx.rotate(player.headAngle||0);
   ctx.fillStyle='#fff1ba';ctx.strokeStyle='#0b1012';ctx.lineWidth=1;
   ctx.beginPath();ctx.moveTo(5,0);ctx.lineTo(-3,-3);ctx.lineTo(-2,0);ctx.lineTo(-3,3);ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();
@@ -26891,8 +27061,9 @@ function drawVerticalSideHud(){
     return y+Math.min(lines.length,maxLines)*(size+5);
   };
   const rule=(x,y)=>{ctx.fillStyle='#354247';ctx.fillRect(x,y,width,1);};
-  text('SYSTEM TEST',pad,27,width,14,'#ddd7b5',2);
-  text(`${ko?'남은 적':'HOSTILES'}  ${simulationEnemies.filter(e=>e.hp>0).length}`,pad,72);
+  text(teamSandbox.active?'AI TEAM BATTLE':'SYSTEM TEST',pad,27,width,14,'#ddd7b5',2);
+  const hostiles=teamSandbox.active&&player.battleTeam==='red'?squadAllies:simulationEnemies;
+  text(`${ko?'남은 적':'HOSTILES'}  ${hostiles.filter(e=>e.hp>0).length}`,pad,72);
   rule(pad,91);
   const low=player.hp/player.maxHp<=.25;
   text(low?(ko?'위험 · 체력 부족':'CRITICAL HEALTH'):(ko?'생체 상태':'VITAL STATUS'),pad,117,width,12,low?'#f09883':'#aebdb5');
@@ -27116,7 +27287,6 @@ update=function(dt){
   rebuildCombatSpatialHash();
   updateExtraMeleeDummies(dt);
   updateSimulationEnemies(dt);
-  updateCustomCompanions(dt);
   updateProjectiles(dt);
 
   updatePendingWeaponPickup();
@@ -27661,7 +27831,7 @@ document.getElementById('startPanel').appendChild(labPreparation);
 function openLabPreparation(){
  labMode=true;labPreparation.hidden=false;labButton.hidden=true;settingsPanel.classList.remove('open');setLanguage(uiLanguage);
 }
-function applyLaboratoryLoadout(){
+function applyLaboratoryLoadout(loadout=labLoadout){
  availableWeaponIds.clear();inventory.magazines=[];
  for(const key of Object.keys(inventory.loose))inventory.loose[key]=0;
  const selectedAmmo=new Set();
@@ -27678,9 +27848,9 @@ function applyLaboratoryLoadout(){
   }
   return state;
  };
- for(const [slot,key] of [['one','primary1'],['two','primary2']]){quickWeaponSlots[slot]=labLoadout[key];quickWeaponStates[slot]=make(labLoadout[key]);}
- sidearmWeaponId=labLoadout.sidearm;sidearmWeaponState=make(sidearmWeaponId);
- if(['primary1','primary2','sidearm'].some(key=>labLoadout[key]==='pumpShotgun')){
+ for(const [slot,key] of [['one','primary1'],['two','primary2']]){quickWeaponSlots[slot]=loadout[key];quickWeaponStates[slot]=make(loadout[key]);}
+ sidearmWeaponId=loadout.sidearm;sidearmWeaponState=make(sidearmWeaponId);
+ if(['primary1','primary2','sidearm'].some(key=>loadout[key]==='pumpShotgun')){
   for(let i=0;i<3;i++)inventory.magazines.push(createMagazine('pump12tube',5,Array(5).fill('buckshot')));
  }
  for(const ammo of selectedAmmo){
@@ -27689,13 +27859,13 @@ function applyLaboratoryLoadout(){
     if(ammo==='rifle556')inventory.loose.rifle556AP=Math.max(inventory.loose.rifle556AP||0,90);
     if(ammo==='rifle762')inventory.loose.rifle762AP=Math.max(inventory.loose.rifle762AP||0,60);
  }
- if(['primary1','primary2','sidearm'].some(key=>['pumpShotgun','shotgun','sawedOff'].includes(labLoadout[key]))){
+ if(['primary1','primary2','sidearm'].some(key=>['pumpShotgun','shotgun','sawedOff'].includes(loadout[key]))){
   inventory.loose.buckshot=Math.max(inventory.loose.buckshot||0,48);
   inventory.loose.slug=Math.max(inventory.loose.slug||0,48);
  }
   activeQuickSlot=quickWeaponStates.one?'one':quickWeaponStates.two?'two':'one';
   const active=quickWeaponStates[activeQuickSlot]||sidearmWeaponState;
-  meleeWeaponId=labLoadout.melee;
+  meleeWeaponId=loadout.melee;
   if(active){commitPlayerWeaponState(active.weaponId,active);meleeState.active=false;}
   else{
    // 총기 슬롯을 모두 비웠다면 주먹으로 시작한다. 비소유 권총은 선택할 수 없다.
@@ -27703,7 +27873,8 @@ function applyLaboratoryLoadout(){
    meleeState.active=true;meleeState.weapon='fists';
    mouse.down=false;mouse.aim=false;player.aimBlend=0;
   }
-  grenadeState.type='frag';grenadeState.count=GRENADE_START_COUNT;grenadeState.flashCount=GRENADE_START_COUNT;
+  grenadeState.type='frag';grenadeState.count=Number.isFinite(loadout.grenades)?loadout.grenades:GRENADE_START_COUNT;
+  grenadeState.flashCount=Number.isFinite(loadout.grenades)?loadout.grenades:GRENADE_START_COUNT;
 }
 const labDesignRooms=[
  {name:'01 / RECEPTION',kind:'reception',x:2700,y:1600,w:490,h:380,tone:'#36403d',door:1780},
@@ -29243,10 +29414,16 @@ const teamField=(key,label,values,initial)=>{
     const row=document.createElement('div');row.style.cssText='display:flex;align-items:center;gap:10px';
     const display=document.createElement('span');display.style.cssText='min-width:60px;text-align:center;font:bold 18px monospace';display.setAttribute('aria-live','polite');
     let value=initial;const model={get value(){return value;},set value(v){value=Number(v);display.textContent=String(value);}};
-    if(key==='grenades'){
-      for(const [name,delta] of [['minus',-1],['plus',1]]){
-        const button=document.createElement('button');button.type='button';button.textContent=delta<0?'−':'+';button.setAttribute('aria-label',delta<0?'수류탄 한 개 줄이기':'수류탄 한 개 늘리기');button.style.cssText='min-width:48px;min-height:44px;font:bold 24px monospace;background:#293b3c;color:#eee;border:1px solid #84958f;cursor:pointer';
-        button.onclick=()=>{model.value=clamp(value+delta,0,5);commitTeamEquipmentSelection();};model[name]=button;
+    if(key==='grenades'||key==='hp'||key==='defense'){
+      for(const [name,direction] of [['minus',-1],['plus',1]]){
+        const button=document.createElement('button');button.type='button';button.textContent=direction<0?'−':'+';
+        button.setAttribute('aria-label',`${label} ${direction<0?'줄이기':'늘리기'}`);
+        button.style.cssText='min-width:48px;min-height:44px;font:bold 24px monospace;background:#293b3c;color:#eee;border:1px solid #84958f;cursor:pointer';
+        button.onclick=()=>{
+          const step=key==='hp'?100:key==='defense'?5:1;
+          model.value=clamp(value+direction*step,key==='hp'?100:0,key==='hp'?10000:key==='defense'?200:5);
+          commitTeamEquipmentSelection();
+        };model[name]=button;
       }
       row.append(model.minus,display,model.plus);
     }else row.append(display);
@@ -29308,7 +29485,8 @@ function drawTeamField(){
   for(const team of ['blue','red'])teamBattleRoster[team].forEach((unit,i)=>{
     const x=unit.x*750/TEAM_FIELD_W,y=unit.y*500/TEAM_FIELD_H;
     c.beginPath();c.arc(x,y,7,0,Math.PI*2);c.fillStyle=team==='blue'?'#5e8fd0':'#c45e59';c.fill();
-    c.lineWidth=2;c.strokeStyle='#f0e6ce';c.stroke();c.fillStyle='#fff';c.font='bold 11px monospace';c.fillText(String(i+1),x,y+4);
+    c.lineWidth=2;c.strokeStyle=unit.isPlayer?'#fff1a8':'#f0e6ce';c.stroke();
+    c.fillStyle='#fff';c.font='bold 11px monospace';c.fillText(unit.isPlayer?'P':String(i+1),x,y+4);
   });
 }
 teamFieldCanvas.onpointerdown=event=>{
@@ -29322,7 +29500,7 @@ teamFieldCanvas.onpointerdown=event=>{
     const kind=teamSandbox.tool,w=kind==='wall'?220:kind==='table'?160:90,h=kind==='wall'?30:kind==='table'?70:90;
     const placed={kind,x:clamp(pos.x-w/2,0,TEAM_FIELD_W-w),y:clamp(pos.y-h/2,0,TEAM_FIELD_H-h),w,h,visionTransparent:kind==='table',lowObstacle:kind==='table',armoryTable:kind==='table'};
     if(teamObjectPlacementClear(placed))teamSandbox.objects.push(placed);
-  }else{teamFormToControl();placeTeamUnit(placingTeam,pos.x,pos.y,teamSandbox.slots[teamSandbox.selectedSlot]||simulationSpecification());}
+  }else{teamFormToControl();placeTeamUnit(placingTeam,pos.x,pos.y,selectedTeamPlacementSpec());}
   refreshTeamMenu();
 };
 teamFieldCanvas.onpointermove=event=>{
@@ -29349,14 +29527,25 @@ function teamFormToControl(){
   simulationControl.count=clamp(simulationControl.count,1,24);
 }
 function teamControlToForm(){for(const [key,input] of Object.entries(teamInputs))if(simulationControl[key]!==undefined)input.value=simulationControl[key];}
+function saveTeamPlayerSpec(spec){
+  teamSandbox.playerSlot=spec;
+  const placement=teamPlayerPlacement();
+  if(placement){Object.assign(placement.spec,spec);if(teamSandbox.editing){player.hp=spec.hp;player.maxHp=spec.hp;}
+    syncPlacedTeamActors();
+    refreshTeamMenu();}
+}
 function commitTeamEquipmentSelection(){
   teamFormToControl();const index=teamSandbox.selectedSlot,base=baseTeamUnitSpec(index);
-  teamSandbox.slots[index]={...simulationSpecification(),typeIndex:index,hp:base.hp,defense:base.defense};
+  const spec={...simulationSpecification(),typeIndex:index==='player'?5:index,
+    hp:index==='player'?clamp(Number(teamInputs.hp.value),100,10000):base.hp,
+    defense:index==='player'?clamp(Number(teamInputs.defense.value),0,200):base.defense};
+  if(index==='player'){spec.isPlayer=true;saveTeamPlayerSpec(spec);}
+  else teamSandbox.slots[index]=spec;
   refreshTeamUnitCost(index);
-  teamFieldHint.textContent=`${SIMULATION_ENEMY_TYPES[index].ko} 장비 변경됨 · 다음 배치부터 바로 적용`;
+  teamFieldHint.textContent=`${index==='player'?'플레이어':SIMULATION_ENEMY_TYPES[index].ko} 장비 변경됨 · 다음 배치부터 바로 적용`;
 }
 function teamUnitCost(spec){
-  return (TEAM_CLASS_COST[spec.typeIndex]||TEAM_CLASS_COST[0])+
+  return (spec.isPlayer?TEAM_CLASS_COST[5]:TEAM_CLASS_COST[spec.typeIndex]||TEAM_CLASS_COST[0])+
     (TEAM_WEAPON_COST[spec.primary1]||0)+(TEAM_WEAPON_COST[spec.primary2]||0)+
     (TEAM_WEAPON_COST[spec.sidearm]||0)+(TEAM_MELEE_COST[spec.melee]||0)+
     (spec.bodyArmor==='none'?0:spec.bodyArmor==='riotVest'?140:80)+
@@ -29366,8 +29555,11 @@ function teamUnitCost(spec){
 function teamBattleCost(team){return teamBattleRoster[team].reduce((total,spec)=>total+teamUnitCost(spec),0);}
 function refreshTeamMenu(){
   const ko=uiLanguage==='ko';teamMenuButton.textContent=ko?'AI 팀전':'AI TEAM BATTLE';teamTitle.textContent=ko?'AI 팀전 편성':'AI TEAM BATTLE';
-  teamFieldHint.textContent=ko?`${placingTeam==='blue'?'청팀':'홍팀'} 배치 중 · 전장을 클릭해 배치, 드래그해 이동, 우클릭해 제거`:`PLACING ${placingTeam.toUpperCase()} · CLICK TO PLACE, DRAG TO MOVE, RIGHT CLICK TO REMOVE`;
-  teamStatus.textContent=ko?`청팀 ${teamBattleRoster.blue.length}명 · 홍팀 ${teamBattleRoster.red.length}명 · 인원 제한 없음`:`BLUE ${teamBattleRoster.blue.length} · RED ${teamBattleRoster.red.length} · NO UNIT LIMIT`;
+  const controlled=teamPlayerPlacement(),playerTool=teamSandbox.selectedSlot==='player';
+  teamFieldHint.textContent=ko?`${placingTeam==='blue'?'청팀':'홍팀'} ${playerTool?'플레이어':'병종'} 배치 중 · 클릭해 배치, 드래그해 이동, 우클릭해 제거`:
+    `PLACING ${playerTool?'PLAYER':'UNIT'} ON ${placingTeam.toUpperCase()} · CLICK TO PLACE, DRAG TO MOVE, RIGHT CLICK TO REMOVE`;
+  teamStatus.textContent=ko?`청팀 ${teamBattleRoster.blue.length}명 · 홍팀 ${teamBattleRoster.red.length}명 · 플레이어 ${controlled?(controlled.team==='blue'?'청팀':'홍팀'):'미배치'}`:
+    `BLUE ${teamBattleRoster.blue.length} · RED ${teamBattleRoster.red.length} · PLAYER ${controlled?controlled.team.toUpperCase():'NOT PLACED'}`;
   const limit=team=>teamBudgetLimits[team]===null?(ko?'무제한':'UNLIMITED'):teamBudgetLimits[team];
   teamCostStatus.textContent=ko?`군비  청팀 ${teamBattleCost('blue')} / ${limit('blue')}  ·  홍팀 ${teamBattleCost('red')} / ${limit('red')}`:`COST  BLUE ${teamBattleCost('blue')} / ${limit('blue')}  ·  RED ${teamBattleCost('red')} / ${limit('red')}`;
   const over=['blue','red'].filter(team=>!teamHasBudget(team,0));
@@ -29387,7 +29579,12 @@ function addTeamAction(label,kind){const button=document.createElement('button')
     simulationTeamAction('battle');startScreen.classList.add('hidden');teamMenu.hidden=true;
     teamSandbox.editing=false;
     installTeamFieldGeometry();
-    player.hp=0;player.x=-10000;player.y=-10000;
+    activateTeamPlayer();
+    const playing=!!player.battleTeam;
+    battleBar.style.left=playing?'50%':'12px';
+    battleBar.style.transform=playing?'translateX(-50%)':'';
+    battleHint.hidden=playing;
+    fitTeamButton.hidden=playing;
     keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=true;});
     setGamePaused(false);refreshPauseButton();return;
   }
@@ -29411,21 +29608,26 @@ teamMenuButton.onclick=()=>{
 };
 const sandboxTools=document.createElement('div');sandboxTools.style.cssText='display:flex;flex-wrap:wrap;gap:8px;margin:16px 0';teamBox.insertBefore(sandboxTools,teamFieldCanvas);
 function baseTeamUnitSpec(index){
+  if(index==='player')return{isPlayer:true,typeIndex:5,hp:PLAYER_MAX_HP,defense:PLAYER_BASE_DEFENSE,
+    bodyArmor:'none',headArmor:'none',primary1:'assaultRifle',primary2:'shotgun',sidearm:'pistol',melee:'knife',grenades:3};
   const base=companionTypeDefaults(index);
   return {...base,bodyArmor:'none',headArmor:'none',primary1:'assaultRifle',primary2:'none',sidearm:'pistol',melee:'knife',grenades:0};
 }
 const unitCards=[],teamUnitStats=[];
 function refreshTeamUnitCost(index){
-  const spec=teamSandbox.slots[index];
+  const spec=index==='player'?teamSandbox.playerSlot:teamSandbox.slots[index];
   if(teamUnitStats[index]&&spec)teamUnitStats[index].textContent=`체력 ${spec.hp} · 방어 ${spec.defense} · 군비 ${teamUnitCost(spec)}`;
 }
 function selectTeamUnitCard(index){
   teamSandbox.tool='unit';teamSandbox.selectedSlot=index;
-  const base=baseTeamUnitSpec(index),spec=teamSandbox.slots[index]||base;
-  Object.assign(spec,{typeIndex:index,hp:base.hp,defense:base.defense});teamSandbox.slots[index]=spec;
+  const base=baseTeamUnitSpec(index),spec=index==='player'?teamSandbox.playerSlot||base:teamSandbox.slots[index]||base;
+  if(index==='player')teamSandbox.playerSlot=spec;
+  else{Object.assign(spec,{typeIndex:index,hp:base.hp,defense:base.defense});teamSandbox.slots[index]=spec;}
   Object.assign(simulationControl,spec);teamControlToForm();
-  for(let i=0;i<unitCards.length;i++){unitCards[i].style.borderColor=i===index?'#e3c678':'#546663';unitCards[i].setAttribute('aria-pressed',String(i===index));}
-  teamFieldHint.textContent=`${SIMULATION_ENEMY_TYPES[index].ko} 선택 · 클릭으로 배치 · 아래에서 장비 편집`;
+  for(let i=0;i<unitCards.length;i++){const active=i===(index==='player'?6:index);
+    unitCards[i].style.borderColor=active?'#e3c678':'#546663';unitCards[i].setAttribute('aria-pressed',String(active));}
+  for(const key of ['hp','defense'])for(const button of [teamInputs[key].minus,teamInputs[key].plus])button.hidden=index!=='player';
+  teamFieldHint.textContent=`${index==='player'?'플레이어':SIMULATION_ENEMY_TYPES[index].ko} 선택 · 클릭으로 배치 · 아래에서 장비 편집`;
 }
 SIMULATION_ENEMY_TYPES.forEach((type,i)=>{
   const spec=baseTeamUnitSpec(i);teamSandbox.slots[i]=spec;
@@ -29440,12 +29642,32 @@ SIMULATION_ENEMY_TYPES.forEach((type,i)=>{
   const stats=document.createElement('small');stats.textContent=`체력 ${spec.hp} · 방어 ${spec.defense} · 군비 ${teamUnitCost(spec)}`;
   b.append(icon,title,stats);b.onclick=()=>selectTeamUnitCard(i);sandboxTools.append(b);unitCards.push(b);teamUnitStats.push(stats);
 });
-const applySlot=document.createElement('button');applySlot.textContent='선택 병종에 장비 적용';sandboxTools.append(applySlot);
+teamSandbox.playerSlot=baseTeamUnitSpec('player');
+const playerCard=document.createElement('button');playerCard.type='button';
+playerCard.style.cssText='width:calc(50% - 4px);padding:8px;background:#29413d;color:#eee;border:2px solid #546663;cursor:pointer;display:grid;justify-items:center;gap:4px';
+const playerIcon=document.createElement('canvas');playerIcon.width=48;playerIcon.height=48;
+playerIcon.style.cssText='width:48px;height:48px;image-rendering:pixelated';
+const playerIconCtx=playerIcon.getContext('2d');
+playerIconCtx.fillStyle='#101819';playerIconCtx.fillRect(0,0,48,48);
+playerIconCtx.fillStyle='#cfa36f';playerIconCtx.fillRect(12,21,24,18);
+playerIconCtx.fillStyle='#ac8060';playerIconCtx.fillRect(17,8,14,15);
+playerIconCtx.fillStyle='#282823';playerIconCtx.fillRect(16,6,16,6);
+playerIconCtx.fillStyle='#69baf0';playerIconCtx.fillRect(7,26,8,5);
+const playerTitle=document.createElement('span');playerTitle.textContent='플레이어 · 최대 1명';
+const playerStats=document.createElement('small');
+playerCard.append(playerIcon,playerTitle,playerStats);playerCard.onclick=()=>selectTeamUnitCard('player');
+sandboxTools.append(playerCard);unitCards.push(playerCard);teamUnitStats.player=playerStats;
+refreshTeamUnitCost('player');
+const applySlot=document.createElement('button');applySlot.textContent='선택 슬롯에 장비 적용';sandboxTools.append(applySlot);
 applySlot.onclick=()=>{
   teamFormToControl();const index=teamSandbox.selectedSlot,base=baseTeamUnitSpec(index);
-  const spec={...simulationSpecification(),typeIndex:index,hp:base.hp,defense:base.defense};
-  teamSandbox.slots[index]=spec;refreshTeamUnitCost(index);Object.assign(simulationControl,spec);teamControlToForm();
-  teamFieldHint.textContent=`${SIMULATION_ENEMY_TYPES[index].ko} 장비 적용됨 · 필드를 클릭해 배치하세요.`;
+  const spec={...simulationSpecification(),typeIndex:index==='player'?5:index,
+    hp:index==='player'?clamp(Number(teamInputs.hp.value),100,10000):base.hp,
+    defense:index==='player'?clamp(Number(teamInputs.defense.value),0,200):base.defense};
+  if(index==='player'){spec.isPlayer=true;saveTeamPlayerSpec(spec);}
+  else teamSandbox.slots[index]=spec;
+  refreshTeamUnitCost(index);Object.assign(simulationControl,spec);teamControlToForm();
+  teamFieldHint.textContent=`${index==='player'?'플레이어':SIMULATION_ENEMY_TYPES[index].ko} 장비 적용됨 · 필드를 클릭해 배치하세요.`;
 };
 selectTeamUnitCard(0);
 for(const [kind,label] of [['unit','병종 배치'],['wall','벽 배치'],['table','책상 배치'],['crate','상자 배치']]){
@@ -29466,11 +29688,14 @@ teamFields.style.gridTemplateColumns='1fr';
 const returnToPlacement=document.createElement('button');returnToPlacement.textContent='전투 정지 · 배치 편집';battleBar.append(returnToPlacement);
 returnToPlacement.onclick=()=>{
   for(const [spec,actor] of placedTeamActors){spec.x=actor.x;spec.y=actor.y;}
+  const controlled=teamPlayerPlacement();
+  if(controlled&&player.hp>0){controlled.spec.x=player.x;controlled.spec.y=player.y;}
   teamSandbox.editing=true;sandboxKeys.clear();
+  fitTeamButton.hidden=false;
   keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=false;});
 };
 battleBack.textContent='메인 메뉴';
-let fieldDrag=null,fieldPaint=null;
+let fieldDrag=null,fieldPaint=null,fieldErase=null;
 function paintTeamUnits(from,to,team,spec){
   const distance=Math.hypot(to.x-from.x,to.y-from.y);
   const steps=Math.max(1,Math.ceil(distance/12));
@@ -29483,7 +29708,29 @@ function paintTeamUnits(from,to,team,spec){
   if(placed||teamBudgetBlocked)refreshTeamMenu();
   return placed;
 }
+function eraseTeamItems(from,to){
+  const distance=Math.hypot(to.x-from.x,to.y-from.y);
+  const steps=Math.max(1,Math.ceil(distance/12));
+  let removed=0;
+  for(let i=1;i<=steps;i++){
+    const t=i/steps,x=from.x+(to.x-from.x)*t,y=from.y+(to.y-from.y)*t;
+    let hit=false;
+    for(const side of ['blue','red']){
+      const roster=teamBattleRoster[side];
+      const index=roster.findIndex(unit=>Math.hypot(unit.x-x,unit.y-y)<18);
+      if(index>=0){roster.splice(index,1);removed++;hit=true;break;}
+    }
+    if(hit)continue;
+    const object=teamSandbox.objects.findLast(o=>x>=o.x&&x<=o.x+o.w&&y>=o.y&&y<=o.y+o.h);
+    if(object){teamSandbox.objects.splice(teamSandbox.objects.indexOf(object),1);removed++;}
+  }
+  if(removed){syncPlacedTeamActors();refreshTeamMenu();}
+  return removed;
+}
 function teamViewport(){
+  if(teamSandbox.active&&!teamSandbox.editing&&teamPlayerPlacement()){
+    return{x:GAME_VIEW_LEFT,y:(H-GAME_VIEW_SIZE)/2,w:GAME_VIEW_SIZE,h:GAME_VIEW_SIZE};
+  }
   const ratio=H/(window.innerHeight||540),top=58*ratio;
   return{x:0,y:top,w:Math.max(80,W-(sandboxEditor.hidden?0:310*ratio)),h:Math.max(80,H-top)};
 }
@@ -29508,6 +29755,7 @@ function sandboxPointerWorld(event){const r=canvas.getBoundingClientRect(),v=tea
 canvas.addEventListener('wheel',event=>{
   if(!teamSandbox.active)return;
   event.preventDefault();event.stopImmediatePropagation();
+  if(player.battleTeam&&!teamSandbox.editing)return;
   const before=sandboxPointerWorld(event),v=teamViewport();
   const min=Math.min(v.w/TEAM_FIELD_W,v.h/TEAM_FIELD_H);
   teamSandbox.zoom=clamp((teamSandbox.zoom||min)*Math.exp(-clamp(event.deltaY,-200,200)*.002),min,3);
@@ -29520,16 +29768,22 @@ for(const name of ['resize','fullscreenchange']){
   (name==='resize'?window:document).addEventListener(name,()=>{if(teamSandbox.active){resizeGameViewport();clampTeamCamera();}});
 }
 const fitTeamButton=document.createElement('button');fitTeamButton.textContent='맵 전체 보기';fitTeamButton.onclick=fitTeamField;battleBar.append(fitTeamButton);
-battleHint.textContent='  휠: 확대·축소 · WASD/방향키: 이동 · Shift: 빠르게 · Ctrl+드래그: 유닛 연속 배치';
+battleHint.textContent='  휠: 확대·축소 · WASD/방향키: 이동 · Shift: 빠르게 · Ctrl+좌드래그: 연속 배치 · Ctrl+우드래그: 연속 삭제';
 canvas.addEventListener('pointerdown',event=>{
   if(!teamSandbox.active||!teamSandbox.editing)return;
   event.preventDefault();event.stopImmediatePropagation();const p=sandboxPointerWorld(event);
   if(event.button===0&&event.ctrlKey&&teamSandbox.tool==='unit'){
     teamFormToControl();
     fieldPaint={pointerId:event.pointerId,last:p,team:placingTeam,
-      spec:{...(teamSandbox.slots[teamSandbox.selectedSlot]||simulationSpecification())}};
+      spec:{...selectedTeamPlacementSpec()}};
     canvas.setPointerCapture(event.pointerId);
     paintTeamUnits(p,p,fieldPaint.team,fieldPaint.spec);
+    return;
+  }
+  if(event.button===2&&event.ctrlKey){
+    fieldErase={pointerId:event.pointerId,last:p};
+    canvas.setPointerCapture(event.pointerId);
+    eraseTeamItems(p,p);
     return;
   }
   const unit=[...teamBattleRoster.blue,...teamBattleRoster.red].find(u=>Math.hypot(u.x-p.x,u.y-p.y)<18);
@@ -29539,7 +29793,7 @@ canvas.addEventListener('pointerdown',event=>{
     else if(object)teamSandbox.objects.splice(teamSandbox.objects.indexOf(object),1);
     syncPlacedTeamActors();
   }else if(unit||object){fieldDrag={item:unit||object,dx:p.x-(unit||object).x,dy:p.y-(unit||object).y};canvas.setPointerCapture(event.pointerId);}
-  else if(teamSandbox.tool==='unit'){teamFormToControl();placeTeamUnit(placingTeam,p.x,p.y,teamSandbox.slots[teamSandbox.selectedSlot]||simulationSpecification());}
+  else if(teamSandbox.tool==='unit'){teamFormToControl();placeTeamUnit(placingTeam,p.x,p.y,selectedTeamPlacementSpec());}
   else{
     const kind=teamSandbox.tool,w=kind==='wall'?220:kind==='table'?160:90,h=kind==='wall'?30:kind==='table'?70:90;
     const placed={kind,x:clamp(p.x-w/2,0,TEAM_FIELD_W-w),y:clamp(p.y-h/2,0,TEAM_FIELD_H-h),w,h,
@@ -29550,6 +29804,15 @@ canvas.addEventListener('pointerdown',event=>{
 },true);
 canvas.addEventListener('pointermove',event=>{
   if(!teamSandbox.active||!teamSandbox.editing)return;
+  if(fieldErase){
+    if(fieldErase.pointerId!==event.pointerId)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    if(!event.ctrlKey||!(event.buttons&2)){fieldErase=null;return;}
+    const p=sandboxPointerWorld(event);
+    eraseTeamItems(fieldErase.last,p);
+    fieldErase.last=p;
+    return;
+  }
   if(fieldPaint){
     if(fieldPaint.pointerId!==event.pointerId)return;
     event.preventDefault();event.stopImmediatePropagation();
@@ -29572,15 +29835,19 @@ canvas.addEventListener('pointermove',event=>{
     if(teamUnitPlacementClear(x,y,item)){item.x=x;item.y=y;}
   }
   const actor=placedTeamActors.get(item);if(actor){actor.x=item.x;actor.y=item.y;}
+  if(item.isPlayer){player.x=item.x;player.y=item.y;}
 },true);
 for(const kind of ['pointerup','pointercancel'])canvas.addEventListener(kind,event=>{
   if(fieldPaint?.pointerId===event.pointerId)fieldPaint=null;
+  if(fieldErase?.pointerId===event.pointerId)fieldErase=null;
   fieldDrag=null;
 },true);
 canvas.addEventListener('contextmenu',event=>{if(teamSandbox.active)event.preventDefault();});
 function installTeamFieldGeometry(){
   if(!teamSandbox.walls)teamSandbox.walls=walls.slice();
-  const boundary=[{x:-32,y:-32,w:TEAM_FIELD_W+64,h:32},{x:-32,y:TEAM_FIELD_H,w:TEAM_FIELD_W+64,h:32},{x:-32,y:0,w:32,h:TEAM_FIELD_H},{x:TEAM_FIELD_W,y:0,w:32,h:TEAM_FIELD_H}];
+  const edge=24;
+  const boundary=[{x:0,y:0,w:TEAM_FIELD_W,h:edge},{x:0,y:TEAM_FIELD_H-edge,w:TEAM_FIELD_W,h:edge},
+    {x:0,y:edge,w:edge,h:TEAM_FIELD_H-edge*2},{x:TEAM_FIELD_W-edge,y:edge,w:edge,h:TEAM_FIELD_H-edge*2}];
   const geometry=[...boundary,...teamSandbox.objects.map(o=>({...o}))];
   walls.splice(0,walls.length,...geometry);MELEE_SANDBOX_COLLIDERS.splice(0,MELEE_SANDBOX_COLLIDERS.length,...geometry);
   simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
@@ -29589,21 +29856,50 @@ function installTeamFieldGeometry(){
 function startTeamSandbox(){
   if(!teamSandbox.colliders)teamSandbox.colliders=MELEE_SANDBOX_COLLIDERS.slice();
   installTeamFieldGeometry();
-  teamSandbox.active=true;teamSandbox.editing=false;teamSandbox.result=null;teamResult.hidden=true;player.hp=0;player.x=-10000;player.y=-10000;
+  teamSandbox.active=true;teamSandbox.editing=false;teamSandbox.result=null;teamResult.hidden=true;
+  teamSandbox.previewPlayerGear=null;
+  player.hp=0;player.x=-10000;player.y=-10000;player.battleTeam=null;
   fitTeamField();
   battleBar.hidden=false;keys.clear();mouse.down=false;mouse.aim=false;
 }
+function activateTeamPlayer(){
+  const placement=teamPlayerPlacement();
+  teamSandbox.deadCamera=null;
+  if(!placement){player.hp=0;player.x=-10000;player.y=-10000;player.battleTeam=null;return false;}
+  const {team,spec}=placement,angle=team==='blue'?0:Math.PI;
+  Object.assign(player,{x:spec.x,y:spec.y,hp:spec.hp,maxHp:spec.hp,defense:spec.defense,
+    angle,bodyAngle:angle,headAngle:angle,weaponAngle:angle,aimAngle:angle,
+    battleTeam:team,invincible:false,respawnProtection:0,dead:false,deathMotion:null,swordSplit:null,
+    armorEquipped:spec.bodyArmor!=='none',bodyArmorId:spec.bodyArmor,headArmorId:spec.headArmor});
+  playerDeath.active=false;playerDeath.elapsed=0;playerDeath.sourceRef=null;
+  player.systemCombat=null;resetPlayerResources(false);
+  const combat=systemActorState(player);
+  combat.profile={...combat.profile,body:[spec.defense,combat.profile.body[1]],
+    head:[spec.defense,combat.profile.head[1]]};
+  combat.vest=SystemCombat.armor(ENEMY_BODY_ARMORS[spec.bodyArmor]||null);
+  combat.helmet=SystemCombat.armor(ENEMY_HEAD_ARMORS[spec.headArmor]||null);
+  applyLaboratoryLoadout(spec);
+  updatePlayerAimCamera(0);
+  return true;
+}
 battleBack.onclick=()=>{
   teamSandbox.active=false;teamResult.hidden=true;sandboxKeys.clear();battleBar.hidden=true;
+  teamSandbox.deadCamera=null;
   if(teamSandbox.colliders)MELEE_SANDBOX_COLLIDERS.splice(0,MELEE_SANDBOX_COLLIDERS.length,...teamSandbox.colliders);
   if(teamSandbox.walls)walls.splice(0,walls.length,...teamSandbox.walls);
   teamSandbox.walls=null;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
-  teamSandbox.colliders=null;gameStarted=false;gamePaused=false;
+  teamSandbox.colliders=null;gameStarted=false;gamePaused=false;player.battleTeam=null;
   sandboxEditor.hidden=true;startScreen.classList.remove('hidden');teamMenu.hidden=true;refreshTeamMenu();refreshPauseButton();
 };
 for(const kind of ['keydown','keyup'])window.addEventListener(kind,event=>{
   if(!teamSandbox.active)return;
   if(sandboxEditor.contains?.(event.target)||/INPUT|SELECT|TEXTAREA/.test(event.target?.tagName||''))return;
+  if(player.battleTeam&&!teamSandbox.editing&&player.hp>0){
+    if(event.code==='Escape'&&kind==='keydown'){
+      event.preventDefault();event.stopImmediatePropagation();battleBack.onclick();
+    }
+    return;
+  }
   event.preventDefault();event.stopImmediatePropagation();
   if(kind==='keydown')sandboxKeys.add(event.code);else sandboxKeys.delete(event.code);
   if(event.code==='Escape'&&kind==='keydown')battleBack.onclick();
@@ -29612,6 +29908,24 @@ const beforeSandboxUpdate=update,beforeSandboxRender=render;
 update=function(dt){
   if(!teamSandbox.active)return beforeSandboxUpdate(dt);
   dt=Math.min(dt,.05);
+  if(player.battleTeam&&!teamSandbox.editing){
+    if(teamSandbox.result){updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);
+      updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);return;}
+    beforeSandboxUpdate(dt);
+    if(player.hp<=0){
+      const spectator=teamSandbox.deadCamera||{x:camera.x,y:camera.y};
+      const step=(sandboxKeys.has('ShiftLeft')?1000:400)*dt/(teamSandbox.zoom||1);
+      spectator.x+=((sandboxKeys.has('KeyD')||sandboxKeys.has('ArrowRight')?1:0)-
+        (sandboxKeys.has('KeyA')||sandboxKeys.has('ArrowLeft')?1:0))*step;
+      spectator.y+=((sandboxKeys.has('KeyS')||sandboxKeys.has('ArrowDown')?1:0)-
+        (sandboxKeys.has('KeyW')||sandboxKeys.has('ArrowUp')?1:0))*step;
+      teamSandbox.deadCamera=spectator;camera.x=spectator.x;camera.y=spectator.y;
+    }else teamSandbox.deadCamera=null;
+    clampTeamCamera();
+    if(teamSandbox.deadCamera){teamSandbox.deadCamera.x=camera.x;teamSandbox.deadCamera.y=camera.y;}
+    checkTeamBattleResult();
+    return;
+  }
   const speed=(sandboxKeys.has('ShiftLeft')?1000:400)*dt/(teamSandbox.zoom||1);
   camera.x+=((sandboxKeys.has('KeyD')||sandboxKeys.has('ArrowRight')?1:0)-(sandboxKeys.has('KeyA')||sandboxKeys.has('ArrowLeft')?1:0))*speed;
   camera.y+=((sandboxKeys.has('KeyS')||sandboxKeys.has('ArrowDown')?1:0)-(sandboxKeys.has('KeyW')||sandboxKeys.has('ArrowUp')?1:0))*speed;
@@ -29620,10 +29934,19 @@ update=function(dt){
   lightingTime+=dt;
   if(teamSandbox.result){updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);return;}
   rebuildCombatSpatialHash();updateSimulationEnemies(dt);
-  simulationPathBudget=Math.max(4,Math.ceil(squadAllies.filter(a=>a.customCompanion&&a.hp>0).length/8));
-  updateCustomCompanions(dt);updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);
+  updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);
   checkTeamBattleResult();
 };
+function teamPlayerSightReach(){
+  return simulationEnemySightReach(0,{weaponId:currentWeaponDef().id},1);
+}
+function teamPlayerCanSee(actor){
+  if(player.hp<=0||!actor||actor.hp<=0)return false;
+  const view=teamViewport(),zoom=teamSandbox.zoom||1;
+  return actor.x>=camera.x&&actor.x<=camera.x+view.w/zoom&&
+    actor.y>=camera.y&&actor.y<=camera.y+view.h/zoom&&
+    !lineBlocked(player.x,player.y,actor.x,actor.y);
+}
 render=function(){
   if(!teamSandbox.active)return beforeSandboxRender();
   for(const layer of rifleHudSmoothIcons.values())layer.frame.style.display='none';
@@ -29635,13 +29958,33 @@ render=function(){
   try{
   armSurfaceFrame++;bloodSurfaces.length=0;
   drawWorldGrid({x:0,y:0,w:TEAM_FIELD_W,h:TEAM_FIELD_H},128,'#34413e');
+  for(const wall of walls.slice(0,4)){
+    const p=worldToScreen(wall.x,wall.y);
+    ctx.fillStyle='#586460';ctx.fillRect(p.x,p.y,wall.w,wall.h);
+    ctx.strokeStyle='#929d91';ctx.lineWidth=2;ctx.strokeRect(p.x+1,p.y+1,wall.w-2,wall.h-2);
+  }
   drawGroundBloodChunks();drawGroundGoreChunks();drawGroundCasingChunks();
   drawAirborneBloodDrops(false);
   for(const object of teamSandbox.objects){const p=worldToScreen(object.x,object.y);ctx.fillStyle=object.kind==='table'?'#79624a':object.kind==='crate'?'#615c43':'#7b8385';ctx.fillRect(p.x,p.y,object.w,object.h);ctx.strokeStyle='#161b1c';ctx.lineWidth=3;ctx.strokeRect(p.x,p.y,object.w,object.h);}
   drawMeleeDummy(true);drawSquadAllies(true);
   drawMeleeDummy(false);drawSquadAllies(false);
+  if(player.battleTeam&&player.hp>0){
+    const savedBloodActor=bloodSurfaceActor;bloodSurfaceActor=player;
+    try{
+      if(player.injection?.active||player.injection?.visualBlend>0)drawInjectionActor(player);
+      else if(grenadeState.equipped)drawGrenadePlayer();
+      else if(meleeState.active)drawMeleePlayer();
+      else drawPlayer();
+    }finally{bloodSurfaceActor=savedBloodActor;}
+  }else if(player.battleTeam&&player.hp<=0)drawOneMeleeDummy(player,'');
   drawProjectiles();drawGrenades();drawShotEffects();drawPlasmaEffects();drawAirborneBloodDrops();drawAirborneBloodSprays();drawDamageNumbers();
   }finally{W=screenW;H=screenH;ctx.restore();}
+  if(player.battleTeam&&!teamSandbox.editing){
+    if(player.hp>0&&!inventory.open)drawCrosshair();
+    drawVerticalSideHud();
+    if(inventory.open)drawInventory();
+    drawDeathScreen();drawGrenadeSelectionWheel();drawPlayerFlashEffect();
+  }
 };
 const teamResult=document.createElement('div');teamResult.hidden=true;
 teamResult.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:180;background:#142125e8;color:#eee;border:2px solid #b6a46c;padding:8px 16px;text-align:center;font:16px monospace;pointer-events:none';
@@ -29653,14 +29996,19 @@ teamRestart.onclick=()=>{
   simulationTeamAction('rosterClear');clearSimulationEnemies();
   projectiles.length=0;thrownGrenades.length=0;grenadeFragments.length=0;soundEvents.length=0;
   if(initial)for(const side of ['blue','red'])teamBattleRoster[side].push(...initial[side].map(s=>({...s})));
-  syncPlacedTeamActors();teamSandbox.result=null;teamResult.hidden=true;
   teamSandbox.editing=true;
+  syncPlacedTeamActors();teamSandbox.result=null;teamResult.hidden=true;
+  teamSandbox.deadCamera=null;
+  playerDeath.active=false;playerDeath.elapsed=0;
   keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=false;});
   refreshTeamMenu();
 };
 function checkTeamBattleResult(){
   if(teamSandbox.editing||teamSandbox.result)return;
-  const blue=squadAllies.filter(a=>a.customCompanion&&a.hp>0).length,red=simulationEnemies.filter(a=>a.hp>0).length;
+  const blue=squadAllies.filter(a=>a.customCompanion&&a.hp>0).length+
+    Number(player.battleTeam==='blue'&&player.hp>0);
+  const red=simulationEnemies.filter(a=>a.hp>0).length+
+    Number(player.battleTeam==='red'&&player.hp>0);
   if(blue&&red)return;
   teamSandbox.result=blue?'blue':red?'red':'draw';sandboxKeys.clear();
   teamResultText.textContent=`${blue?'청팀 승리':red?'홍팀 승리':'무승부'} · 생존 청팀 ${blue}명 / 홍팀 ${red}명`;
