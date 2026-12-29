@@ -25788,6 +25788,26 @@ function enemyGrenadeLanding(enemy,targetX,targetY){
   return best;
 }
 function grenadeTeam(actor){return actor.isAlly?[...squadAllies,player]:simulationEnemies;}
+function enemyGrenadeAimThreatCount(actor){
+  const opponents=teamSandbox.active
+    ?(actor.battleTeam==='blue'?simulationEnemies:squadAllies)
+    :actor.isAlly?simulationEnemies:[...squadAllies,player];
+  let focused=0;
+  for(const opponent of opponents){
+    if(opponent===actor||opponent===player||opponent.hp<=0||!opponent.armed||
+      (opponent.disabledUntil||0)>lightingTime)continue;
+    if((opponent.combatTarget===actor||opponent.targetRef===actor)&&opponent.cachedSeesPlayer)focused++;
+  }
+  const playerHostile=teamSandbox.active
+    ?!!player.battleTeam&&player.battleTeam!==actor.battleTeam
+    :!actor.isAlly;
+  if(playerHostile&&player.hp>0){
+    const toward=Math.atan2(actor.y-player.y,actor.x-player.x);
+    if((mouse.aim||mouse.down)&&Math.abs(normAngle(toward-player.weaponAngle))<.24&&
+      !lineBlocked(player.x,player.y,actor.x,actor.y))focused++;
+  }
+  return focused;
+}
 function grenadeCover(actor,tx,ty){
   const d=Math.hypot(tx-actor.x,ty-actor.y)||1,ux=(tx-actor.x)/d,uy=(ty-actor.y)/d;
   return grenadeTeam(actor).find(a=>a!==actor&&a.hp>0&&!a.grenadeAction&&
@@ -25826,8 +25846,12 @@ function startEnemyGrenadeThrow(enemy,opponent,seesTarget){
     return false;
   }
   enemy.grenadeTargetX=landing.x;enemy.grenadeTargetY=landing.y;
+  const ah=['incompleteSuper','superSoldier'].includes(enemy.enemyKind);
+  const quickThrow=ah?enemyGrenadeAimThreatCount(enemy)>=4:enemy.enemyKind==='riot';
+  const throwDistance=Math.hypot(landing.x-enemy.x,landing.y-enemy.y);
   enemy.grenadeAction={peek,phase:'draw',elapsed:0,duration:.38,pinOut:false,released:false,
-    quickThrow:['riot','incompleteSuper','superSoldier'].includes(enemy.enemyKind)};
+    quickThrow,cookDuration:ah&&!quickThrow?(throwDistance<260?1.45:throwDistance<390?1.2:.95):0,
+    cookedSeconds:0};
   enemy.grenadeWindup=2;enemy.grenadeRetreat=null;
   enemyGrenadeReadyAt=lightingTime+8+Math.random()*3;
   return true;
@@ -26032,13 +26056,22 @@ function updateEnemyGrenadeThrow(enemy,dt){
   if(state.phase==='throw'&&!state.released&&state.elapsed>=(state.quickThrow?.12:.23)){
     const x=enemy.x+Math.cos(angle)*19,y=enemy.y+Math.sin(angle)*19;
     const distance=Math.hypot(enemy.grenadeTargetX-x,enemy.grenadeTargetY-y),speed=distance/.8;
-    thrownGrenades.push({x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,age:0,fuse:GRENADE_FUSE,angle,source:enemy});
+    thrownGrenades.push({x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,age:0,
+      fuse:Math.max(.45,GRENADE_FUSE-(state.cookedSeconds||0)-
+        (state.cookedSeconds?state.elapsed:0)),angle,source:enemy});
     releaseGrenadeLever(x,y,angle,speed*.7);enemy.grenadeCount--;state.released=true;
   }
   if(state.elapsed>=state.duration){
     state.elapsed=0;
     if(state.phase==='draw'){state.phase=state.quickThrow?(state.peek?'peek':'throw'):'pin';state.duration=state.quickThrow?.42:.48;}
-    else if(state.phase==='pin'){state.pinOut=true;state.phase=state.peek?'peek':'throw';state.duration=.55;}
+    else if(state.phase==='pin'){
+      state.pinOut=true;state.phase=state.cookDuration>0?'cook':state.peek?'peek':'throw';
+      state.duration=state.cookDuration||.55;
+    }
+    else if(state.phase==='cook'){
+      state.cookedSeconds=state.cookDuration;
+      state.phase=state.peek?'peek':'throw';state.duration=.55;
+    }
     else if(state.phase==='throw'){state.phase='stow';state.duration=.32;}
     else{enemy.grenadeAction=null;enemy.grenadeWindup=0;}
   }
