@@ -5416,6 +5416,12 @@ function systemBulletHit(actor,projectile,x,y){
       ...(shotgunDistanceBonus?{}:{damageScale:rangeScale})}
     :(shotgunDistanceBonus||rangeScale===1?null:{damageScale:rangeScale});
   const result=SystemCombat.hit(systemActorState(actor),payload,region,lightingTime,hitOptions);
+  const shooter=projectile.sourceRef;
+  if(region==='body'&&ahSemiRifleOpeningApplies(shooter,actor)&&
+    shooter.combatTarget===actor&&shooter.aiSemiRifleSequenceTarget===actor&&
+    shooter.aiSemiRifleSequenceWeaponId===projectile.weaponId){
+    shooter.aiSemiRifleBodyHitTarget=actor;
+  }
   if(actor!==player&&!actor.isAlly&&projectile.reflectedBySword&&playerGuardHeld()){
     actor.reflectedGuardSession=playerGuardSession;
   }
@@ -6569,6 +6575,17 @@ function isSuperPhysiology(actor){
   return ['incompleteSuper','superSoldier'].includes(actor?.enemyKind)||
     ['incompleteSuper','superSoldier'].includes(actor?.systemProfileId)||
     ['incompleteSuper','superSoldier'].includes(actor?.enemyType?.id);
+}
+function ahSemiRifleOpeningApplies(actor,target){
+  const weaponId=actor?.weaponState?.weaponId||actor?.pistolState?.weaponId;
+  return isSuperPhysiology(actor)&&!isSuperPhysiology(target)&&target?.hp>0&&
+    (weaponId==='semi556Rifle'||weaponId==='battleRifle');
+}
+function ahSemiRifleFollowupPending(actor,target){
+  if(!ahSemiRifleOpeningApplies(actor,target)||actor.aiSemiRifleBodyHitTarget!==target)return false;
+  if(!actor.aiAimHeadTarget)return true;
+  const head=renderedHeadCenter(target);
+  return Math.hypot((actor.aiTrackX||0)-head.x,(actor.aiTrackY||0)-head.y)>7;
 }
 function actorVitality(actor){
   if(!Number.isFinite(actor.vitalityMax))actor.vitalityMax=actor.maxHp;
@@ -24717,6 +24734,7 @@ function fireSimulationEnemyPistol(enemy){
   if(!enemy.armed||enemy.hp<=0||(enemy.combatTarget||player).hp<=0||!state||state.reloading||
     flashAimBlocked(enemy)||((enemy.sprintBlend||0)>.12&&!enemy.grenadeEscape?.hipFire)||
     shouldEnemyHoldFire(enemy.combatTarget||player,enemy))return false;
+  if(ahSemiRifleFollowupPending(enemy,enemy.combatTarget))return false;
   const def=WEAPON_BY_ID[state.weaponId]||WEAPON_BY_ID.pistol;
   if(def.grenadeLauncher&&enemy.combatTarget&&
     Math.hypot(enemy.combatTarget.x-enemy.x,enemy.combatTarget.y-enemy.y)<155)return false;
@@ -24907,6 +24925,9 @@ function resetSimulationAIAimCursor(enemy,target,distance){
   enemy.aiTargetVelocityX=0;enemy.aiTargetVelocityY=0;
   enemy.aiCatchup=false;enemy.aiCoarseReady=false;
   enemy.aiBodyLock=0;enemy.aiHeadProgress=0;
+  enemy.aiSemiRifleSequenceTarget=target;
+  enemy.aiSemiRifleSequenceWeaponId=enemy.weaponState?.weaponId||enemy.pistolState?.weaponId;
+  enemy.aiSemiRifleBodyHitTarget=null;
 }
 function updateSimulationAIAimCursor(enemy,target,dt){
   const profile=simulationAIAimProfile(enemy);
@@ -24918,6 +24939,14 @@ function updateSimulationAIAimCursor(enemy,target,dt){
   const distance=Math.max(1,Math.hypot(torsoX-enemy.x,torsoY-enemy.y));
   if(enemy.aiAimTargetRef!==target||!Number.isFinite(enemy.aiTrackX))
     resetSimulationAIAimCursor(enemy,target,distance);
+  const weaponId=enemy.weaponState?.weaponId||enemy.pistolState?.weaponId;
+  if(enemy.aiSemiRifleSequenceWeaponId!==weaponId){
+    enemy.aiSemiRifleSequenceWeaponId=weaponId;
+    enemy.aiSemiRifleBodyHitTarget=null;
+    enemy.aiHeadProgress=0;
+  }
+  const quickSemiSequence=ahSemiRifleOpeningApplies(enemy,target);
+  const openingBodyShot=quickSemiSequence&&enemy.aiSemiRifleBodyHitTarget!==target;
 
   const sampleDt=Math.max(dt,1/240);
   const rawVX=clamp((target.x-enemy.aiLastTargetX)/sampleDt,-SPRINT_SPEED*2.2,SPRINT_SPEED*2.2);
@@ -24947,10 +24976,12 @@ function updateSimulationAIAimCursor(enemy,target,dt){
 
   // Running targets remain body-shot problems even for the best class.  A
   // stable target allows the cursor to climb from torso to head at class pace.
-  const stableEnough=!enemy.aiCatchup&&flashDisorientation<.15&&motion<.58&&(enemy.sprintBlend||0)<.42&&
-    (enemy.aiBodyLock||0)>=profile.bodyLock;
-  enemy.aiHeadProgress=clamp((enemy.aiHeadProgress||0)+
-    (stableEnough?profile.headRise:-1.75)*dt,0,1);
+  const stableEnough=(!enemy.aiCatchup||quickSemiSequence&&!openingBodyShot)&&
+    flashDisorientation<.15&&(motion<.58||quickSemiSequence&&!openingBodyShot)&&
+    (enemy.sprintBlend||0)<.42&&
+    (enemy.aiBodyLock||0)>=(quickSemiSequence?.08:profile.bodyLock);
+  enemy.aiHeadProgress=openingBodyShot?0:clamp((enemy.aiHeadProgress||0)+
+    (stableEnough?(quickSemiSequence?(enemy.enemyKind==='superSoldier'?3.3:2.7):profile.headRise):-1.75)*dt,0,1);
   const headMode=(enemy.aiHeadProgress||0)>.72;
   const head=renderedHeadCenter(target);
   const headBlend=headMode?1:smoothStep01(enemy.aiHeadProgress||0);
