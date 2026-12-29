@@ -24795,7 +24795,7 @@ function simulationEnemyCanSeePlayer(enemy,target=enemy.combatTarget||player,tra
   const angle=Math.atan2(dy,dx);
   // Team battles use the current equipment's aimed reach as a circular base sight radius.
   const sightReach=teamSandbox.active
-    ?simulationEnemySightReach(0,enemy,1)
+    ?simulationEnemySightReach(0,enemy,1)*2
     :simulationEnemySightReach(angle,enemy);
   if(distance>(teamSandbox.active?sightReach:Math.max(trackingRange,sightReach)))return false;
   if(lineBlocked(enemy.x,enemy.y,target.x,target.y))return false;
