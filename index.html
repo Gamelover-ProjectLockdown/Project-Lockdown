@@ -9269,7 +9269,10 @@ function firePistol(requestedBarrel=null,projectileOwner='player',projectileSour
     // The muzzle is offset from the actor centre, so using the body angle
     // here made the round drift away from the clicked landing point.
     const flightAngle=projectileOwner==='player'?Math.atan2(target.y-muzzleY,target.x-muzzleX):shotAngle;
-    thrownGrenades.push({x:muzzleX,y:muzzleY,vx:Math.cos(flightAngle)*380,vy:Math.sin(flightAngle)*380,age:0,fuse:Infinity,angle:flightAngle,impactRound:true,launcherRound:true,source:projectileSourceRef,launchX:weaponActor.x,launchY:weaponActor.y,travel:0,targetRange:distance});return true;
+    thrownGrenades.push({x:muzzleX,y:muzzleY,vx:Math.cos(flightAngle)*LAUNCHER_ROUND_SPEED,
+      vy:Math.sin(flightAngle)*LAUNCHER_ROUND_SPEED,age:0,fuse:Infinity,angle:flightAngle,
+      impactRound:true,launcherRound:true,source:projectileSourceRef,
+      launchX:weaponActor.x,launchY:weaponActor.y,travel:0,targetRange:distance});return true;
   }
   if(ammo.id==='shot'||ammo.id==='buckshot'){
     // 00 buckshot: eight heavy pellets; .22 LR shot: six light pellets.
@@ -10567,6 +10570,7 @@ function finishInventoryDrag(){
 
 const grenadeState={equipped:false,type:'frag',count:3,flashCount:3,fuse:null,saved:null,throwPose:0,pinOut:false,phase:'idle',elapsed:0,duration:0,released:false};
 const thrownGrenades=[],grenadeBursts=[];
+const LAUNCHER_ROUND_SPEED=480;
 const GRENADE_FUSE=3;
 const GRENADE_CAPACITY=5;
 const GRENADE_START_COUNT=3;
@@ -11151,14 +11155,14 @@ function updateGrenades(dt){
   for(let i=thrownGrenades.length-1;i>=0;i--){
     const g=thrownGrenades[i];g.fuse-=dt;g.age+=dt;
     if(g.impactRound){
-      const steps=Math.max(1,Math.ceil(380*dt/4));
+      const steps=Math.max(1,Math.ceil(LAUNCHER_ROUND_SPEED*dt/4));
       for(let n=0;n<steps;n++){
-        const step=Math.min(dt/steps,Math.max(0,g.targetRange-g.travel)/380);
+        const step=Math.min(dt/steps,Math.max(0,g.targetRange-g.travel)/LAUNCHER_ROUND_SPEED);
         const nx=g.x+g.vx*step,ny=g.y+g.vy*step;
         const wall=circleTouchesTestRoomWall(nx,ny,3,true);
         const actor=g.travel<35?null:[player,...meleeDummies,...squadAllies]
           .find(a=>a!==g.source&&a.hp>0&&Math.hypot(a.x-nx,a.y-ny)<13);
-        g.travel+=380*step;
+        g.travel+=LAUNCHER_ROUND_SPEED*step;
         if(!wall){g.x=nx;g.y=ny;}
         if(wall||actor||g.travel>=g.targetRange-.001){
           // 115-unit blast + 12-unit body margin. Close impacts stay live on
@@ -11364,8 +11368,8 @@ function drawGrenades(){
     const p=worldToScreen(g.x,g.y);
     if(g.launcherRound){
       ctx.save();ctx.translate(p.x,p.y);ctx.rotate(g.angle);
-      ctx.fillStyle='#8a814c';ctx.fillRect(-4,-2.5,6,5);
-      ctx.fillStyle='#c5ad65';ctx.fillRect(2,-2,2,4);ctx.restore();
+      ctx.fillStyle='#8a814c';ctx.fillRect(-2.5,-2,4,4);
+      ctx.fillStyle='#c5ad65';ctx.fillRect(1.5,-1.5,1,3);ctx.restore();
     }else drawGrenadeAt(p.x,p.y-Math.sin(Math.min(1,g.age/.8)*Math.PI)*12,g.angle,true,g.type||'frag');
   }
   for(const b of grenadeBursts){const p=worldToScreen(b.x,b.y),t=clamp(1-b.life/(b.maxLife||.12),0,1);
