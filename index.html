@@ -16886,6 +16886,34 @@ function teamPlayerPlacement(){
   }
   return null;
 }
+function assignTeamOpeningGoal(actor){
+  const goals=actor.teamOpeningIntel;
+  if(!goals?.length)return;
+  let best=null,bestDistance=Infinity;
+  for(const goal of goals){
+    if(goal.visited||goal.target.hp<=0)continue;
+    const distance=(goal.x-actor.x)**2+(goal.y-actor.y)**2;
+    if(distance<bestDistance){best=goal;bestDistance=distance;}
+  }
+  actor.teamOpeningGoal=best;
+  if(!best)return;
+  actor.combatTarget=best.target;
+  actor.lastSeenX=best.x;actor.lastSeenY=best.y;
+  actor.lastSeenAngle=Math.atan2(best.y-actor.y,best.x-actor.x);
+  actor.alertMemory=Math.max(actor.alertMemory||0,120);
+  actor.targetSenseTimer=0;
+}
+function seedTeamOpeningIntel(blue,red,placement){
+  // This is a single battle-start snapshot. Moving opponents never update it.
+  const members={blue:blue.map(target=>({target,x:target.x,y:target.y})),
+    red:red.map(target=>({target,x:target.x,y:target.y}))};
+  if(placement)members[placement.team].push({target:player,x:placement.spec.x,y:placement.spec.y});
+  for(const actor of [...blue,...red]){
+    actor.teamOpeningIntel=members[actor.battleTeam==='blue'?'red':'blue']
+      .map(({target,x,y})=>({target,x,y,visited:false}));
+    assignTeamOpeningGoal(actor);
+  }
+}
 function syncPlacedTeamActors(){
   const specs=new Set([...teamBattleRoster.blue,...teamBattleRoster.red]);
   for(const [spec,actor] of placedTeamActors)if(!specs.has(spec)){
@@ -17011,14 +17039,14 @@ function simulationTeamAction(kind){
   diagnosticSettings.observerMode=!teamPlayerPlacement();resetObserverAwareness();
   const blue=squadAllies.filter(a=>a.customCompanion&&a.hp>0);
   for(const actor of [...blue,...simulationEnemies]){
-    // A new battle starts with no knowledge of the other team's positions.
-    // Sight and audible events populate these fields during play.
     Object.assign(actor,{targetRef:null,combatTarget:null,intelTargetRef:null,pendingIntel:null,
       cachedSeesPlayer:false,lastSeenX:null,lastSeenY:null,heardX:null,heardY:null,
       visualMemory:0,alertMemory:0,sharedIntelTimer:0,heardTimer:0,
-      senseTimer:0,targetSenseTimer:0,behavior:'idle',decisionTimer:0});
+      senseTimer:0,targetSenseTimer:0,behavior:'idle',decisionTimer:0,
+      teamOpeningIntel:null,teamOpeningGoal:null});
     actor.navPath=[];actor.navIndex=0;actor.navGoalX=null;actor.navGoalY=null;
   }
+  seedTeamOpeningIntel(blue,simulationEnemies.filter(a=>a.hp>0),teamPlayerPlacement());
   if(!teamPlayerPlacement()){player.x=-10000;player.y=-10000;player.hp=0;}
   simulationControl.open=false;
   return true;
@@ -26234,6 +26262,19 @@ function updateSimulationEnemies(frameDt){
       enemy.alertMemory=Math.max(enemy.alertMemory||0,22);
       shareSimulationIntel(enemy,'visual',opponent.x,opponent.y);
     }
+    if(teamSandbox.active&&enemy.teamOpeningGoal){
+      const goal=enemy.teamOpeningGoal;
+      if(seesPlayer){
+        goal.visited=true;enemy.teamOpeningGoal=null;
+      }else if(goal.target.hp<=0||Math.hypot(enemy.x-goal.x,enemy.y-goal.y)<=38){
+        goal.visited=true;assignTeamOpeningGoal(enemy);
+      }else if(enemy.visualMemory<=0&&enemy.sharedIntelTimer<=0){
+        // Preserve the opening coordinate while travelling, never the target's live position.
+        enemy.lastSeenX=goal.x;enemy.lastSeenY=goal.y;
+        enemy.lastSeenAngle=Math.atan2(goal.y-enemy.y,goal.x-enemy.x);
+        enemy.alertMemory=Math.max(enemy.alertMemory,2);
+      }
+    }
     // Perception, wound timers and knockback keep using real time.
     dt=frameDt*actionScale;
     if(updateFacilitySurvival(enemy,dt,opponent,seesPlayer))continue;
@@ -26289,7 +26330,8 @@ function updateSimulationEnemies(frameDt){
       }
       enemy.decisionTimer=(enemy.enemyType.decisionMin||.24)+
         Math.random()*Math.max(0,(enemy.enemyType.decisionMax||.46)-(enemy.enemyType.decisionMin||.24));
-      if(!pressingMelee&&(seesPlayer||remembersVisual)&&startEnemyGrenadeThrow(enemy,opponent,seesPlayer))continue;
+      if(!pressingMelee&&(seesPlayer||remembersVisual&&!enemy.teamOpeningGoal)&&
+        startEnemyGrenadeThrow(enemy,opponent,seesPlayer))continue;
     }
     // 공유 좌표 하나에 전원이 겹치지 않고 서로 다른 각도에서 확인한다.
     const sharedOffset=enemy.sharedIntelTimer>0?1:0;
