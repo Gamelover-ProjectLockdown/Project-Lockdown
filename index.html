@@ -16891,7 +16891,7 @@ function assignTeamOpeningGoal(actor){
   if(!goals?.length)return;
   let best=null,bestDistance=Infinity;
   for(const goal of goals){
-    if(goal.visited||goal.target.hp<=0)continue;
+    if(actor.teamOpeningVisited.has(goal.target)||goal.target.hp<=0)continue;
     const distance=(goal.x-actor.x)**2+(goal.y-actor.y)**2;
     if(distance<bestDistance){best=goal;bestDistance=distance;}
   }
@@ -16909,8 +16909,8 @@ function seedTeamOpeningIntel(blue,red,placement){
     red:red.map(target=>({target,x:target.x,y:target.y}))};
   if(placement)members[placement.team].push({target:player,x:placement.spec.x,y:placement.spec.y});
   for(const actor of [...blue,...red]){
-    actor.teamOpeningIntel=members[actor.battleTeam==='blue'?'red':'blue']
-      .map(({target,x,y})=>({target,x,y,visited:false}));
+    actor.teamOpeningIntel=members[actor.battleTeam==='blue'?'red':'blue'];
+    actor.teamOpeningVisited=new Set();
     assignTeamOpeningGoal(actor);
   }
 }
@@ -17043,7 +17043,7 @@ function simulationTeamAction(kind){
       cachedSeesPlayer:false,lastSeenX:null,lastSeenY:null,heardX:null,heardY:null,
       visualMemory:0,alertMemory:0,sharedIntelTimer:0,heardTimer:0,
       senseTimer:0,targetSenseTimer:0,behavior:'idle',decisionTimer:0,
-      teamOpeningIntel:null,teamOpeningGoal:null});
+      teamOpeningIntel:null,teamOpeningVisited:null,teamOpeningGoal:null});
     actor.navPath=[];actor.navIndex=0;actor.navGoalX=null;actor.navGoalY=null;
   }
   seedTeamOpeningIntel(blue,simulationEnemies.filter(a=>a.hp>0),teamPlayerPlacement());
@@ -26265,9 +26265,9 @@ function updateSimulationEnemies(frameDt){
     if(teamSandbox.active&&enemy.teamOpeningGoal){
       const goal=enemy.teamOpeningGoal;
       if(seesPlayer){
-        goal.visited=true;enemy.teamOpeningGoal=null;
+        enemy.teamOpeningVisited.add(goal.target);enemy.teamOpeningGoal=null;
       }else if(goal.target.hp<=0||Math.hypot(enemy.x-goal.x,enemy.y-goal.y)<=38){
-        goal.visited=true;assignTeamOpeningGoal(enemy);
+        enemy.teamOpeningVisited.add(goal.target);assignTeamOpeningGoal(enemy);
       }else if(enemy.visualMemory<=0&&enemy.sharedIntelTimer<=0){
         // Preserve the opening coordinate while travelling, never the target's live position.
         enemy.lastSeenX=goal.x;enemy.lastSeenY=goal.y;
