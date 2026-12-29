@@ -7233,9 +7233,10 @@ function moveGuardSmart(guard,vx,vy,speed,dt){
   }
 
   let length=Math.hypot(desiredX,desiredY)||1;
-  let base=Math.atan2(desiredY,desiredX);
+  const velocity=smoothLocomotion(guard,desiredX/length*speed,desiredY/length*speed,dt);
+  let base=Math.atan2(velocity.y,velocity.x);
   const beforeX=guard.x,beforeY=guard.y;
-  const step=speed*dt;
+  const step=Math.hypot(velocity.x,velocity.y)*dt;
 
   // 일정 시간 거의 못 움직였으면 같은 방향을 계속 고집하지 않고 강제 우회한다.
   // allyId로 좌/우를 갈라 두 조력자가 동시에 같은 쪽으로 피하는 현상도 줄인다.
@@ -22612,7 +22613,7 @@ function resetMeleeSandbox(){
   dualWield.returnPose=null;
   cancelPendingWeaponPickup();
   clearPlayerFlashEffect();
-  player.systemCombat=null;player.systemBleedUntil=0;player.disabledUntil=0;
+  player.systemCombat=null;player.systemBleedUntil=0;player.disabledUntil=0;stopLocomotion(player);
   for(const actor of [...meleeDummies,...squadAllies]){actor.systemCombat=null;actor.disabledUntil=0;}
   clearExplosionScreenShake();
   grenadeState.fuse=null;grenadeState.pendingAction=null;grenadeEquipKeyHeld=false;grenadeWheel.open=false;holsterGrenade();
@@ -23301,6 +23302,17 @@ function moveSandboxDummy(dummy,dx,dy){
   );
   dummy.x=resolved.x;dummy.y=resolved.y;
 }
+function smoothLocomotion(actor,targetX,targetY,dt){
+  const oldX=actor.locomotionVX||0,oldY=actor.locomotionVY||0;
+  const oldSpeed=Math.hypot(oldX,oldY),targetSpeed=Math.hypot(targetX,targetY);
+  const rate=targetSpeed<.01?30:targetSpeed>oldSpeed+1?20:26;
+  const blend=1-Math.exp(-Math.max(0,dt)*rate);
+  let x=oldX+(targetX-oldX)*blend,y=oldY+(targetY-oldY)*blend;
+  if(targetSpeed<.01&&Math.hypot(x,y)<1){x=0;y=0;}
+  actor.locomotionVX=x;actor.locomotionVY=y;
+  return{x,y};
+}
+function stopLocomotion(actor){actor.locomotionVX=0;actor.locomotionVY=0;}
 function recordSimulationFootstep(actor,distance){
   if(actor.hp<=0||distance<.01)return;
   actor.audibleStepDistance=(actor.audibleStepDistance||0)+distance;
@@ -25309,10 +25321,16 @@ function simulationNavigationDirection(enemy,goalX,goalY,dt){
   return{x:dx/length,y:dy/length,waiting:false};
 }
 function moveSimulationEnemyWithRecovery(enemy,dx,dy,dt){
+  enemy.locomotionStepped=true;
+  const hasIntent=Math.hypot(dx,dy)>=.04;
+  const velocity=smoothLocomotion(enemy,hasIntent?dx/Math.max(dt,.0001):0,
+    hasIntent?dy/Math.max(dt,.0001):0,dt);
+  dx=velocity.x*dt;dy=velocity.y*dt;
   const requested=Math.hypot(dx,dy),startX=enemy.x,startY=enemy.y;
   if(requested<.04)return 0;
   moveSandboxDummy(enemy,dx,dy);
   let moved=Math.hypot(enemy.x-startX,enemy.y-startY);
+  if(!hasIntent)return moved;
   if(moved>=requested*.3){enemy.navStuckTime=0;return moved;}
   enemy.navStuckTime=(enemy.navStuckTime||0)+dt;
   if(enemy.navStuckTime<.16)return moved;
@@ -25993,6 +26011,7 @@ function updateSimulationEnemies(frameDt){
   simulationBodyGridActive=true;
   for(const enemy of activeEnemies){
     let dt=frameDt;
+    enemy.locomotionStepped=false;
     enemy.shoulderImpactTime=Math.max(0,(enemy.shoulderImpactTime||0)-dt);
     if(isSuperPhysiology(enemy))updatePhysiologyResources(enemy,dt);
     updateMeleeDummyBleeding(enemy,dt);
@@ -26008,6 +26027,7 @@ function updateSimulationEnemies(frameDt){
     }
     enemy.hitFlash=Math.max(0,(enemy.hitFlash||0)-dt);
     if(enemy.hp<=0){
+      stopLocomotion(enemy);
       advanceShoulderImpactMotion(enemy,dt);
       dropSimulationEnemyInventory(enemy);
       if(enemy.lootDropRef||enemy.magazinePickup?.active)cancelSimulationEnemyMagazinePickup(enemy);
@@ -26026,10 +26046,12 @@ function updateSimulationEnemies(frameDt){
     enemy.combatPresentationBlend+=(combatPresentationTarget-
       (enemy.combatPresentationBlend||0))*Math.min(1,dt*(combatPresentationTarget?10:4.5));
     if(enemy.vitalTerminal){
+      stopLocomotion(enemy);
       advanceShoulderImpactMotion(enemy,dt);
       enemy.moveBlend=0;enemy.sprintBlend=0;continue;
     }
     if(enemy.enemyType.stationary){
+      stopLocomotion(enemy);
       advanceShoulderImpactMotion(enemy,dt);
       enemy.moveBlend=0;enemy.sprintBlend=0;enemy.meleeAttack=null;enemy.pistolMeleeAttack=null;
       if(enemy.shoulderImpactTime<=0){enemy.pushVelocityX=0;enemy.pushVelocityY=0;}
@@ -26039,6 +26061,7 @@ function updateSimulationEnemies(frameDt){
     const disabled=(enemy.disabledUntil||0)>lightingTime;
     if(!disabled)updateSimulationIntel(enemy,dt);
     if(disabled){
+      stopLocomotion(enemy);
       enemy.grenadeWindup=0;enemy.grenadeAction=null;
       // Tiny recovery steps away from the impact, not a frozen pose or a full-speed retreat.
       // Keep weapon cycling visual effects alive, but never attack/reload while disabled.
@@ -26063,6 +26086,7 @@ function updateSimulationEnemies(frameDt){
       enemy.pushVelocityX*=drag;enemy.pushVelocityY*=drag;
     }
     if((enemy.meleeStun||0)>0){
+      stopLocomotion(enemy);
       enemy.meleeStun=Math.max(0,enemy.meleeStun-dt);
       enemy.scanPhase+=dt*3.2;
       enemy.moveBlend+=(0-enemy.moveBlend)*Math.min(1,dt*12);
@@ -26286,6 +26310,7 @@ function updateSimulationEnemies(frameDt){
       moveSandboxDummy(enemy,(enemy.crowdX||0)*speed*dt,(enemy.crowdY||0)*speed*dt);
       moved+=Math.hypot(enemy.x-beforeX,enemy.y-beforeY);
     }
+    if(!enemy.locomotionStepped)moveSimulationEnemyWithRecovery(enemy,0,0,dt);
     rememberCombatWalk(enemy,walkStartX,walkStartY);
     noteCombatReposition(enemy,moved);
     enemy.moveBlend+=(Number(moved>0)-enemy.moveBlend)*Math.min(1,dt*9);
@@ -27394,7 +27419,8 @@ update=function(dt){
     speed*=1+(player.adrenaline||0)*.0015;
     if(consumption.active)speed*=.3;
     const beforeX=player.x,beforeY=player.y;
-    moveMeleeSandboxPlayer(x/length*speed*dt,y/length*speed*dt);
+    const velocity=smoothLocomotion(player,x/length*speed,y/length*speed,dt);
+    moveMeleeSandboxPlayer(velocity.x*dt,velocity.y*dt);
     const moved=Math.hypot(player.x-beforeX,player.y-beforeY);
     const gaitRate=player.sprinting?.045+.010*sprintAimBlend:.060;
     player.movePhase+=moved*gaitRate;
@@ -27412,6 +27438,13 @@ update=function(dt){
       playFootstepSound(player.sprinting);}
     }
   }else{
+    if(player.hp<=0||playerGuardBroken()||simulationControl.open||shoulderChargeLocksMovement())stopLocomotion(player);
+    else{
+      const velocity=smoothLocomotion(player,0,0,dt);
+      const beforeX=player.x,beforeY=player.y;
+      moveMeleeSandboxPlayer(velocity.x*dt,velocity.y*dt);
+      player.movePhase+=Math.hypot(player.x-beforeX,player.y-beforeY)*.06;
+    }
     player.noiseStepDistance=Math.min(player.noiseStepDistance||0,30);
   }
   if(player.hp>0&&Math.abs(player.pushVelocityX||0)+Math.abs(player.pushVelocityY||0)>.05){
@@ -29858,6 +29891,7 @@ function startTeamSandbox(){
   installTeamFieldGeometry();
   teamSandbox.active=true;teamSandbox.editing=false;teamSandbox.result=null;teamResult.hidden=true;
   teamSandbox.previewPlayerGear=null;
+  stopLocomotion(player);
   player.hp=0;player.x=-10000;player.y=-10000;player.battleTeam=null;
   fitTeamField();
   battleBar.hidden=false;keys.clear();mouse.down=false;mouse.aim=false;
@@ -29867,6 +29901,7 @@ function activateTeamPlayer(){
   teamSandbox.deadCamera=null;
   if(!placement){player.hp=0;player.x=-10000;player.y=-10000;player.battleTeam=null;return false;}
   const {team,spec}=placement,angle=team==='blue'?0:Math.PI;
+  stopLocomotion(player);
   Object.assign(player,{x:spec.x,y:spec.y,hp:spec.hp,maxHp:spec.hp,defense:spec.defense,
     angle,bodyAngle:angle,headAngle:angle,weaponAngle:angle,aimAngle:angle,
     battleTeam:team,invincible:false,respawnProtection:0,dead:false,deathMotion:null,swordSplit:null,
@@ -29964,6 +29999,7 @@ render=function(){
     ctx.strokeStyle='#929d91';ctx.lineWidth=2;ctx.strokeRect(p.x+1,p.y+1,wall.w-2,wall.h-2);
   }
   drawGroundBloodChunks();drawGroundGoreChunks();drawGroundCasingChunks();
+  drawGroundWeaponDebris();
   drawAirborneBloodDrops(false);
   for(const object of teamSandbox.objects){const p=worldToScreen(object.x,object.y);ctx.fillStyle=object.kind==='table'?'#79624a':object.kind==='crate'?'#615c43':'#7b8385';ctx.fillRect(p.x,p.y,object.w,object.h);ctx.strokeStyle='#161b1c';ctx.lineWidth=3;ctx.strokeRect(p.x,p.y,object.w,object.h);}
   drawMeleeDummy(true);drawSquadAllies(true);
@@ -29977,6 +30013,7 @@ render=function(){
       else drawPlayer();
     }finally{bloodSurfaceActor=savedBloodActor;}
   }else if(player.battleTeam&&player.hp<=0)drawOneMeleeDummy(player,'');
+  drawAirborneCasingsAboveWeapon();
   drawProjectiles();drawGrenades();drawShotEffects();drawPlasmaEffects();drawAirborneBloodDrops();drawAirborneBloodSprays();drawDamageNumbers();
   }finally{W=screenW;H=screenH;ctx.restore();}
   if(player.battleTeam&&!teamSandbox.editing){
