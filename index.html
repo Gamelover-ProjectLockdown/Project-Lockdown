@@ -6583,9 +6583,12 @@ function ahSemiRifleOpeningApplies(actor,target){
 }
 function ahSemiRifleFollowupPending(actor,target){
   if(!ahSemiRifleOpeningApplies(actor,target)||actor.aiSemiRifleBodyHitTarget!==target)return false;
-  if(!actor.aiAimHeadTarget)return true;
+  return !aiHeadCursorOnTarget(actor,target);
+}
+function aiHeadCursorOnTarget(actor,target){
+  if(!actor?.aiAimHeadTarget||!target)return false;
   const head=renderedHeadCenter(target);
-  return Math.hypot((actor.aiTrackX||0)-head.x,(actor.aiTrackY||0)-head.y)>7;
+  return Math.hypot((actor.aiTrackX||0)-head.x,(actor.aiTrackY||0)-head.y)<=7;
 }
 function actorVitality(actor){
   if(!Number.isFinite(actor.vitalityMax))actor.vitalityMax=actor.maxHp;
@@ -24735,6 +24738,9 @@ function fireSimulationEnemyPistol(enemy){
     flashAimBlocked(enemy)||((enemy.sprintBlend||0)>.12&&!enemy.grenadeEscape?.hipFire)||
     shouldEnemyHoldFire(enemy.combatTarget||player,enemy))return false;
   if(ahSemiRifleFollowupPending(enemy,enemy.combatTarget))return false;
+  if(enemy.combatTarget&&simulationEnemyFarHeadBurst(enemy,enemy.combatTarget,
+    Math.hypot(enemy.combatTarget.x-enemy.x,enemy.combatTarget.y-enemy.y))&&
+    !aiHeadCursorOnTarget(enemy,enemy.combatTarget))return false;
   const def=WEAPON_BY_ID[state.weaponId]||WEAPON_BY_ID.pistol;
   if(def.grenadeLauncher&&enemy.combatTarget&&
     Math.hypot(enemy.combatTarget.x-enemy.x,enemy.combatTarget.y-enemy.y)<155)return false;
@@ -24947,6 +24953,7 @@ function updateSimulationAIAimCursor(enemy,target,dt){
   }
   const quickSemiSequence=ahSemiRifleOpeningApplies(enemy,target);
   const openingBodyShot=quickSemiSequence&&enemy.aiSemiRifleBodyHitTarget!==target;
+  const farHeadBurst=simulationEnemyFarHeadBurst(enemy,target,distance);
 
   const sampleDt=Math.max(dt,1/240);
   const rawVX=clamp((target.x-enemy.aiLastTargetX)/sampleDt,-SPRINT_SPEED*2.2,SPRINT_SPEED*2.2);
@@ -24976,12 +24983,14 @@ function updateSimulationAIAimCursor(enemy,target,dt){
 
   // Running targets remain body-shot problems even for the best class.  A
   // stable target allows the cursor to climb from torso to head at class pace.
-  const stableEnough=(!enemy.aiCatchup||quickSemiSequence&&!openingBodyShot)&&
-    flashDisorientation<.15&&(motion<.58||quickSemiSequence&&!openingBodyShot)&&
+  const stableEnough=(!enemy.aiCatchup||quickSemiSequence&&!openingBodyShot||farHeadBurst)&&
+    flashDisorientation<.15&&(motion<.58||quickSemiSequence&&!openingBodyShot||farHeadBurst)&&
     (enemy.sprintBlend||0)<.42&&
     (enemy.aiBodyLock||0)>=(quickSemiSequence?.08:profile.bodyLock);
   enemy.aiHeadProgress=openingBodyShot?0:clamp((enemy.aiHeadProgress||0)+
-    (stableEnough?(quickSemiSequence?(enemy.enemyKind==='superSoldier'?3.3:2.7):profile.headRise):-1.75)*dt,0,1);
+    (stableEnough?(quickSemiSequence?(enemy.enemyKind==='superSoldier'?3.3:2.7):
+      farHeadBurst?(enemy.enemyKind==='riot'?1.5:enemy.enemyKind==='incompleteSuper'?1.9:2.3):
+      profile.headRise):-1.75)*dt,0,1);
   const headMode=(enemy.aiHeadProgress||0)>.72;
   const head=renderedHeadCenter(target);
   const headBlend=headMode?1:smoothStep01(enemy.aiHeadProgress||0);
@@ -25109,6 +25118,16 @@ function simulationEnemyFireDelay(enemy,distance){
 }
 
 const SIMULATION_FIRE_SKILL={researcher:0,guard:.25,riot:.58,soldier:.68,incompleteSuper:.84,superSoldier:1};
+function simulationEnemyFarHeadBurst(enemy,target,distance){
+  const id=enemy?.enemyKind||enemy?.enemyType?.id;
+  if(!['riot','incompleteSuper','superSoldier'].includes(id)||!target?.hp)return false;
+  const def=WEAPON_BY_ID[enemy.weaponState?.weaponId||enemy.pistolState?.weaponId];
+  if(!def?.automatic)return false;
+  const angle=Math.atan2(target.y-enemy.y,target.x-enemy.x);
+  const sight=simulationEnemySightReach(angle,enemy,1);
+  const effectiveRange=Math.max(120,Math.min(sight,def.range||sight));
+  return distance>=effectiveRange*.65;
+}
 function simulationEnemyAutomaticPlan(enemy,distance,def){
   const id=enemy.enemyKind||enemy.enemyType?.id||'guard';
   const skill=SIMULATION_FIRE_SKILL[id]??.25;
