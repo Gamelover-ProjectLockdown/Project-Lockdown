@@ -28709,11 +28709,77 @@ function drawWhiteoutFires(){
   ctx.restore();
  }
 }
-function drawWhiteoutSnow(){
+function winterInterior(){
+ return whiteoutRooms.find(r=>player.x>=r.x&&player.x<r.x+r.w&&player.y>=r.y&&player.y<r.y+r.h);
+}
+function drawWinterRoofs(inside){
+ if(inside)return;
+ for(const r of whiteoutRooms){
+  const {x,y}=worldToScreen(r.x,r.y),{w,h,north,gap,house,metal}=r;
+  if(x>=W||y>=H||x+w<=0||y+h<=0)continue;
+  ctx.save();ctx.translate(x,y);
+  // Leave the sill and moving door visible from the street.
+  ctx.beginPath();ctx.rect(0,0,w,h);ctx.rect((w-gap)/2-3,north?0:h-18,gap+6,18);ctx.clip('evenodd');
+  const box=(x,y,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,h);};
+  const ridge=Math.floor(h*.5),trim=metal?'#455e67':house?'#70463a':'#415358';
+  box(0,0,w,h,'#263440');
+  box(3,3,w-6,h-6,trim);
+  box(8,9,w-16,ridge-9,'#c6d9e5');box(8,ridge,w-16,h-ridge-12,'#8ba6bb');
+  let seed=r.x*37+r.y;
+  const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+  for(let i=10;i<w-12;i+=32){
+   const width=Math.min(31,w-9-i),drift=8+Math.floor(rand()*26);
+   box(i,12,width,ridge-14,rand()<.5?'#d5e4ec':'#cedfe9');
+   box(i,ridge+7,width,h-ridge-20,rand()<.5?'#9eb8cb':'#a5bfd0');
+   box(i,13,3,h-27,'#617e933e');box(i+3,13,2,h-27,'#ffffff45');
+   box(i,6,width,drift,'#e5f1f7');box(i,h-12-drift,width,drift,'#c6dce9');
+   box(i,h-11,width,3+Math.floor(rand()*6),'#e3edf3');
+   if(rand()<.45)box(i+6,h-9,3,8,'#f2fcff');
+  }
+  for(let i=0;i<185;i++){
+   const u=10+rand()*(w-70),v=20+rand()*(h-40);
+   box(Math.floor(u),Math.floor(v),5+Math.floor(rand()*52),2+Math.floor(rand()*3),'#ffffff38');
+  }
+  box(3,ridge-8,w-6,19,'#3242516b');box(4,ridge-8,w-8,14,trim);
+  box(4,ridge-9,w-8,9,'#e3eef5');box(4,ridge,w-8,3,'#829aaa');
+  for(let i=30;i<w-20;i+=80)box(i,ridge-7,3,11,'#4e687580');
+  if(!metal){
+   const u=Math.floor(w*.23),v=ridge-83;
+   box(u+10,v+12,64,55,'#38536a63');box(u-5,v-5,56,52,'#8597a4');
+   box(u,v,46,42,'#573d39');box(u+3,v+3,40,34,'#a06149');
+   box(u+7,v+6,32,26,'#322d2f');box(u+10,v+9,26,20,'#192028');
+   box(u-2,v-3,49,9,'#eef6fa');box(u-2,v+4,7,29,'#dae7ee');
+  }else for(let u=115;u<w-100;u+=215){
+   box(u,ridge-98,115,55,'#3d505e');box(u+4,ridge-94,107,47,'#61859b');
+   for(let j=0;j<4;j++)box(u+6+j*26,ridge-94,3,47,'#394955');
+   box(u,ridge-100,115,9,'#e0edf4');
+  }
+  // Cross-gable above the entrance.
+  ctx.translate(w/2,north?0:h);if(!north)ctx.scale(1,-1);
+  const half=gap/2+22;
+  for(let i=0;i<half;i+=4){
+   const depth=Math.round((half-i)*.84)+16;
+   box(i,9,4,depth+3,'#536d82');box(-i-4,9,4,depth+3,'#71899a');
+   box(i,8,4,depth,'#a1bacc');box(-i-4,8,4,depth,'#d5e4ef');
+  }
+  box(-4,8,8,half*.84+16,'#eff7fb');box(-half,5,half*2,8,trim);
+  ctx.restore();
+ }
+}
+function drawWhiteoutSnow(inside=winterInterior()){
  const time=labElapsed,wind=time*165+40*Math.sin(time*1.8);
- ctx.save();ctx.beginPath();ctx.rect(0,0,W,H);
- for(const r of whiteoutRooms)ctx.rect(r.x-camera.x,r.y-camera.y,r.w,r.h);
- ctx.clip('evenodd');
+ ctx.save();ctx.beginPath();
+ for(let i=0;i<labVisibility.length;i++){
+  const p=worldToScreen(labVisibility[i].x,labVisibility[i].y);
+  if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);
+ }
+ ctx.closePath();
+ if(!inside)for(const r of whiteoutRooms)ctx.rect(r.x-camera.x,r.y-camera.y,r.w,r.h);
+ ctx.clip();
+ if(inside){
+  ctx.beginPath();ctx.rect(0,0,W,H);ctx.rect(inside.x-camera.x,inside.y-camera.y,inside.w,inside.h);
+  ctx.clip('evenodd');
+ }
  ctx.fillStyle='rgba(221,239,255,'+(.12+.045*Math.sin(time*1.8))+')';ctx.fillRect(0,0,W,H);
  for(let layer=0;layer<3;layer++){
   const speed=.65+layer*.52,span=W+40,height=H+40;
@@ -29617,8 +29683,11 @@ function drawLaboratoryOcclusion(){
 const facilityBaseUpdate=update,facilityBaseRender=render,facilityBaseFloor=drawMeleeSandboxFloor;
 const facilityBaseLighting=drawTestRoomLightingOverlay;
 drawTestRoomLightingOverlay=function(){
- if(labActive&&activeFacilityMap==='whiteout')drawWhiteoutSnow();
  if(labActive)drawLaboratoryOcclusion();else facilityBaseLighting();
+ if(labActive&&activeFacilityMap==='whiteout'){
+  const inside=winterInterior();
+  drawWinterRoofs(inside);drawWhiteoutSnow(inside);
+ }
  for(const a of squadAllies)drawActorSpeechCaption(a);
 };
 drawMeleeSandboxFloor=function(){if(labActive)drawLaboratoryFloor();else facilityBaseFloor();};
@@ -29715,7 +29784,7 @@ function drawFacilityMissionSideCard(){
  const lines=[];
  const facilityTitle=activeFacilityMap==='depot'?'B4 / CONTAINMENT DEPOT':'B3 / RESEARCH FACILITY';
  if(activeFacilityMap==='whiteout'){
-  const room=whiteoutRooms.find(r=>player.x>r.x&&player.x<r.x+r.w&&player.y>r.y&&player.y<r.y+r.h);
+  const room=winterInterior();
   lines.push('REC-01 / WHITEOUT','SIBERIA · 2069',room?.name||'VILLAGE','FREE ROAM');
  }else if(!labEntryUnlocked){lines.push(`${facilityTitle} · ${simulationEnemies.filter(a=>a.hp>0).length}`, 'MISSION · DESTROY TRANSMITTERS',`${transmittersDestroyed} / ${TRANSMITTERS.length}`,'Reinforcements continue until all are destroyed.');}
  else if(!missionObjectiveComplete){
