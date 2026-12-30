@@ -28442,7 +28442,10 @@ function setupWhiteout(){
  for(const [i,r] of whiteoutRooms.entries()){
   const {x,y,w,h,north,gap,house,name,metal}=r,door=north?y:y+h-16;
   labWall(x,y,16,h);labWall(x+w-16,y,16,h);
-  labWall(x,north?y+h-16:y,w,16);
+  // Frosted panes transmit sight while remaining solid to movement.
+  const rear=north?y+h-16:y;
+  labWall(x,rear,60,16);labWall(x+123,rear,w-246,16);labWall(x+w-60,rear,60,16);
+  for(const dx of [60,w-123])labWall(x+dx,rear,63,16,true);
   for(const dx of [0,(w+gap)/2])labWall(x+dx,door,(w-gap)/2,16);
   winterDoor(x+(w-gap)/2,door,gap,16,metal);
   const put=(kind,u,v,a,b)=>prop(kind,x+u,y+v,a,b);
@@ -28514,7 +28517,7 @@ function paintWhiteout(c,t){
  }
  for(let i=0;i<1650;i++)box(t.x+Math.floor(rand()*512),t.y+Math.floor(rand()*512),2+rand()**4*42,1+rand()*3,i%3?'#e3f6ff37':'#42577124');
  for(const {x,y,w,h,north,name,gap} of whiteoutRooms){
-  if(!near(x-40,y-40,w+80,h+80))continue;
+  if(!near(x-64,y-64,w+128,h+128))continue;
   box(x-12,y-12,w+24,h+24,'#d6e4ed');box(x+10,y+12,w+12,h+15,'#60788d');
   const porch=north?y-54:y+h;
   for(let j=0;j<6;j++)box(x+(w-gap)/2-16,porch+j*9,gap+32,8,j%2?'#8e8172':'#978a7b');
@@ -28531,7 +28534,9 @@ function paintWhiteout(c,t){
   const door=north?y:y+h-16;
   box(x+(w-gap)/2,door,gap,16,'#948277');
   for(const dx of [60,w-123]){
-   box(x+dx,north?y+h-13:y+4,63,8,'#c2dce2');
+   const sill=north?y+h-16:y;
+   box(x+dx,sill,63,16,'#344650');box(x+dx+2,sill+3,59,10,'#99bdcb');
+   box(x+dx+3,sill+4,57,3,'#e0f4f9');box(x+dx+30,sill,3,16,'#5b483d');
 
   }
   c.font='bold 13px monospace';c.fillStyle='#ede1c8';c.fillText(name,x+24,y+h-24);
@@ -28714,14 +28719,13 @@ function drawWhiteoutFires(){
 function winterInterior(){
  return whiteoutRooms.find(r=>player.x>=r.x&&player.x<r.x+r.w&&player.y>=r.y&&player.y<r.y+r.h);
 }
-function drawWinterRoofs(inside){
- if(inside)return;
- for(const r of whiteoutRooms){
-  const {x,y}=worldToScreen(r.x,r.y),{w,h,north,gap,house,metal}=r;
-  if(x>=W||y>=H||x+w<=0||y+h<=0)continue;
-  ctx.save();ctx.translate(x,y);
-  // Leave the sill and moving door visible from the street.
-  ctx.beginPath();ctx.rect(0,0,w,h);ctx.rect((w-gap)/2-3,north?0:h-18,gap+6,18);ctx.clip('evenodd');
+const winterRoofCache=new Map();
+function winterRoofImage(r){
+ if(winterRoofCache.has(r))return winterRoofCache.get(r);
+ const {w,h,north,gap,house,metal}=r;
+ const tile=document.createElement('canvas');tile.width=w;tile.height=h;
+ const ctx=tile.getContext('2d');if(!ctx)return null;
+ ctx.save();
   const box=(x,y,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,h);};
   const ridge=Math.floor(h*.5),trim=metal?'#455e67':house?'#70463a':'#415358';
   box(0,0,w,h,'#263440');
@@ -28766,6 +28770,46 @@ function drawWinterRoofs(inside){
   }
   box(-4,8,8,half*.84+16,'#eff7fb');box(-half,5,half*2,8,trim);
   ctx.restore();
+  // These openings expose the actual moving leaf and the panes below.
+  ctx.clearRect((w-gap)/2,north?0:h-16,gap,16);
+  for(const dx of [60,w-123])ctx.clearRect(dx,north?h-16:0,63,16);
+  if(winterRoofCache.size>=5)winterRoofCache.delete(winterRoofCache.keys().next().value);
+  tile.addEventListener('contextrestored',()=>winterRoofCache.delete(r));
+  winterRoofCache.set(r,tile);return tile;
+}
+function winterSightPath(){
+ for(let i=0;i<labVisibility.length;i++){
+  const p=labVisibility[i],x=p.roofX-camera.x,y=p.roofY-camera.y;
+  if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+ }
+ ctx.closePath();
+}
+function drawWinterRoofs(inside){
+ for(const r of whiteoutRooms){
+  const {x,y}=worldToScreen(r.x,r.y),{w,h,north,gap}=r;
+  if(x>=W||y>=H+64||x+w<=0||y+h<=-64)continue;
+  if(!inside){
+   const tile=winterRoofImage(r);if(!tile)continue;
+   ctx.save();ctx.globalAlpha=.28;ctx.drawImage(tile,x,y);ctx.restore();
+   ctx.save();ctx.beginPath();ctx.rect(0,0,W,H);winterSightPath();ctx.clip('evenodd');
+   ctx.drawImage(tile,x,y);ctx.restore();
+  }
+  if(inside&&inside!==r)continue;
+  const half=gap/2+22,edge=north?y:y+h;
+  const nearPorch=Math.max(Math.abs(player.x-r.x-w/2)-half,Math.abs(player.y-r.y-(north?0:h))-54);
+  ctx.save();
+  if(inside){ctx.beginPath();winterSightPath();ctx.clip();}
+  ctx.translate(x+w/2,edge);if(north)ctx.scale(1,-1);
+  // Single translucent pass over the player and the moving door.
+  ctx.globalAlpha=.24+.73*smoothStep01(clamp((nearPorch-10)/76,0,1));
+  ctx.fillStyle='#465463';ctx.fillRect(-half,54,half*2,6);
+  for(let i=0;i<half;i+=4){
+   const depth=54-Math.floor(i/half*9);
+   ctx.fillStyle=i%16?'#d4e4ee':'#bbcfdc';ctx.fillRect(-i-4,0,4,depth);
+   ctx.fillStyle=i%16?'#91afc4':'#7d9db6';ctx.fillRect(i,0,4,depth);
+   ctx.fillStyle='#e7f4fa';ctx.fillRect(-i-4,depth,4,54-depth);ctx.fillRect(i,depth,4,54-depth);
+  }
+  ctx.fillStyle='#eff7fb';ctx.fillRect(-3,0,6,54);ctx.restore();
  }
 }
 function drawWhiteoutSnow(inside=winterInterior()){
@@ -28780,6 +28824,19 @@ function drawWhiteoutSnow(inside=winterInterior()){
  ctx.clip();
  if(inside){
   ctx.beginPath();ctx.rect(0,0,W,H);ctx.rect(inside.x-camera.x,inside.y-camera.y,inside.w,inside.h);
+  ctx.clip('evenodd');
+ }else{
+  // Keep snow off the visible interior under the translucent roof.
+  ctx.beginPath();winterSightPath();
+  for(const r of whiteoutRooms)ctx.rect(r.x-camera.x,r.y-camera.y,r.w,r.h);
+  ctx.clip('evenodd');
+ }
+ // When looking below the canopy, keep falling snow beyond its drip edge.
+ for(const r of whiteoutRooms){
+  const edge=r.y+(r.north?0:r.h),half=r.gap/2+22;
+  if(Math.abs(player.x-r.x-r.w/2)>half+24||Math.abs(player.y-edge)>84)continue;
+  ctx.beginPath();ctx.rect(0,0,W,H);
+  ctx.rect(r.x+r.w/2-half-camera.x,edge-camera.y-(r.north?54:0),half*2,54);
   ctx.clip('evenodd');
  }
  ctx.fillStyle='rgba(221,239,255,'+(.12+.045*Math.sin(time*1.8))+')';ctx.fillRect(0,0,W,H);
@@ -29624,7 +29681,7 @@ function buildLaboratoryVisibilityIndex(){
   }
  }
 }
-function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=false){
+function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=false,point=null){
  let surface=null;
  const serial=++labShadowRaySerial;labShadowStats.rays++;
  let cx=Math.floor(ox/LAB_SHADOW_CELL),cy=Math.floor(oy/LAB_SHADOW_CELL),distance=reach;
@@ -29644,10 +29701,16 @@ function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=
   if(Math.min(tx,ty)>distance)break;
   if(tx<ty){entered=tx;tx+=dx;cx+=sx;}else{entered=ty;ty+=dy;cy+=sy;}
  }
+ // Roof cutaways stop at the near face, even when the wall itself is drawn.
+ if(point){point.roofX=ox+ux*distance;point.roofY=oy+uy*distance;}
  if(showSurface&&surface&&activeFacilityMap==='whiteout'){
   const endX=Math.abs(ux)<1e-10?Infinity:(surface.x+(ux>0?surface.w:0)-ox)/ux;
   const endY=Math.abs(uy)<1e-10?Infinity:(surface.y+(uy>0?surface.h:0)-oy)/uy;
-  return Math.min(endX,endY,distance+24);
+  const visibleEnd=Math.min(endX,endY,distance+24);
+  if(point&&surface.winterDoor){
+   point.roofX=ox+ux*visibleEnd;point.roofY=oy+uy*visibleEnd;
+  }
+  return visibleEnd;
  }
  return distance;
 }
@@ -29670,8 +29733,8 @@ function updateLaboratoryVisibility(_dt){
  for(const angle of labShadowAngles){
   if(angle-previous<1e-9)continue;previous=angle;
   const ux=Math.cos(angle),uy=Math.sin(angle);
-  const distance=castLaboratoryShadowRay(player.x,player.y,ux,uy,LAB_SHADOW_REACH,true);
   const p=labVisibility[count]||(labVisibility[count]={x:0,y:0});count++;
+  const distance=castLaboratoryShadowRay(player.x,player.y,ux,uy,LAB_SHADOW_REACH,true,p);
   p.x=player.x+ux*distance;p.y=player.y+uy*distance;
  }
  labVisibility.length=count;
