@@ -198,6 +198,10 @@ window.addEventListener('keydown',event=>{
     event.preventDefault();event.stopImmediatePropagation();return;
   }
   if(handleSimulationConsoleKey(event))return;
+  if(event.code==='KeyF'&&!event.repeat&&labActive&&activeFacilityMap==='whiteout'&&gameStarted&&
+     !gamePaused&&!inventory.open&&!consumption.active&&!player.injection?.active&&player.hp>0&&changeWinterDoor(nearbyWinterDoor())){
+    event.preventDefault();event.stopImmediatePropagation();return;
+  }
   if(event.code==='KeyF'&&!event.repeat&&tryResupplySyringes()){event.preventDefault();event.stopImmediatePropagation();return;}
   if(event.code==='KeyF'&&!event.repeat&&tryResupplyGrenades()){
     event.preventDefault();event.stopImmediatePropagation();return;
@@ -853,8 +857,7 @@ window.addEventListener('mousedown',event=>{
 // 테스트장의 시야만 살짝 당긴다. HUD/인벤은 원래 해상도로 그려 글자가 뭉개지지 않는다.
 const SANDBOX_CAMERA_ZOOM=1.32;
 const SANDBOX_ADS_ZOOM=1.38;
-const WORLD_W=7200;
-const WORLD_H=4800;
+let WORLD_W=7200,WORLD_H=4800;
 
 // 장거리 조준 시 카메라가 앞서 나가도 화면 밖까지 이어지도록 넉넉히 둔다.
 const FOV_RADIUS=900;
@@ -22189,6 +22192,7 @@ function updateShoulderCharge(dt){
         s.hit=true;s.speed=Math.min(s.speed*.28,85);break;
       }
       const x=player.x,y=player.y;
+      if(labActive&&activeFacilityMap==='whiteout'&&!s.bladeRush)winterChargeContact(ux*distance/steps,uy*distance/steps);
       moveMeleeSandboxPlayer(ux*distance/steps,uy*distance/steps);
       if(Math.hypot(player.x-x,player.y-y)<distance/steps*.5){
         s.blockedBy=s.bladeRush?firstTouchedMeleeDummy(player.x+ux*14,player.y+uy*14,8):null;
@@ -28182,6 +28186,7 @@ const labChats=[];
 const labArmorySeeds=[armoryPrimaryPickups.slice(),armorySidearmPickups.slice(),armoryMeleePickups.slice()];
 const facilityTestWorld={walls:walls.slice(),colliders:MELEE_SANDBOX_COLLIDERS.slice(),dummies:meleeDummies.slice(),range:shootingRangeDummies.slice(),inspectorDisplay:systemInspector.style.display};
 function restoreFacilityTestWorld(){
+ WORLD_W=7200;WORLD_H=4800;
  clearSimulationEnemies();
  walls.splice(0,walls.length,...facilityTestWorld.walls);
  MELEE_SANDBOX_COLLIDERS.splice(0,MELEE_SANDBOX_COLLIDERS.length,...facilityTestWorld.colliders);
@@ -28231,57 +28236,202 @@ function labSafeSpawn(x,y,room){
  }
  throw Error('No safe laboratory spawn at '+x+','+y);
 }
-// REC-01. Doorways face the lanes on either side of the square.
+function drawWinterDetails(){
+ const last=winterTracks.at(-1);
+ if(!gamePaused&&(!last||Math.hypot(last.x-player.x,last.y-player.y)>17)&&
+    !whiteoutRooms.some(r=>player.x>r.x&&player.x<r.x+r.w&&player.y>r.y&&player.y<r.y+r.h)){
+  winterTracks.push({x:player.x,y:player.y,t:labElapsed,a:last?Math.atan2(player.y-last.y,player.x-last.x):player.bodyAngle,side:last?-last.side:4});
+  if(winterTracks.length>90)winterTracks.shift();
+ }
+ for(const f of winterTracks){
+  if(labElapsed-f.t>=12)continue;
+  ctx.save();ctx.translate(f.x-camera.x,f.y-camera.y);ctx.rotate(f.a);
+  ctx.globalAlpha=.44*(1-(labElapsed-f.t)/12);ctx.fillStyle='#48667d';ctx.fillRect(-5,f.side,7,4);ctx.fillRect(3,f.side,3,4);ctx.restore();
+ }
+ for(const d of winterDoors){
+  const x=d.x-camera.x,y=d.y-camera.y;
+  if(x<-250||x>W+100||y<-250||y>H+100)continue;
+  const age=labElapsed-d.changed,len=Math.max(d.w,d.h),width=Math.min(d.w,d.h);
+  ctx.save();ctx.translate(x,y);
+  if(d.h>d.w){ctx.translate(width,0);ctx.rotate(Math.PI/2);}
+  ctx.fillStyle='#45352b';ctx.fillRect(0,0,len,width);
+  if(d.broken){
+   for(let i=0;i<19;i++){
+    const spread=Math.min(1,age*3.8);
+    ctx.save();ctx.translate((i*31)%len,width/2+Math.sin(i*13)*(12+i*2)*spread);
+    ctx.rotate(i*spread);ctx.fillStyle=i%2?'#b48150':'#70482e';ctx.fillRect(-8,-2,9+i%11,3);ctx.restore();
+   }
+  }else{
+   const t=Math.min(1,age/.21),open=d.open?t:1-t;
+   if(d.metal)ctx.scale(1-open*.96,1);else ctx.rotate(-open*1.55);
+   ctx.fillStyle='#231f20';ctx.fillRect(0,0,len,width);
+   for(let i=2;i<len-3;i+=10){
+    ctx.fillStyle=d.metal?'#798992':i%3?'#ac7041':'#995930';ctx.fillRect(i,2,9,width-4);
+   }
+   ctx.fillStyle='#302728';ctx.fillRect(5,1,5,width-2);ctx.fillStyle='#ffdb87';ctx.fillRect(len-14,4,7,5);
+  }
+  ctx.restore();
+ }
+}
+function drawWinterPrompt(){
+ if(inventory.open||gamePaused||player.hp<=0)return;
+ const d=nearbyWinterDoor();if(!d)return;
+ const ko=uiLanguage==='ko',label=d.open?(ko?'[F] 닫기':'[F] CLOSE'):d.metal?(ko?'[F] 셔터 열기':'[F] OPEN SHUTTER'):
+  (ko?'[F] 문 열기    달리기 + SPACE  돌파':'[F] OPEN    SPRINT + SPACE  BREAK');
+ ctx.save();ctx.fillStyle='rgba(12,22,30,.92)';ctx.fillRect(W/2-144,H-91,288,29);
+ ctx.fillStyle='#ffdf9a';ctx.font='bold 13px monospace';ctx.textAlign='center';ctx.fillText(label,W/2,H-72);ctx.restore();
+}
 const whiteoutRooms=[
- ['01 STOREHOUSE',2220,1440,610,460],['02 HALL',3050,1300,640,510],
- ['03 HOUSE A',3930,1500,420,360],['04 HOUSE B',2160,2220,440,350],
- ['05 GROCERY',3970,2180,520,400],['06 CLINIC',2250,2940,550,420],
- ['07 GARAGE',3050,3040,640,450],['08 HOUSE C',3980,2960,450,360]
-].map(([name,x,y,w,h],i)=>({name,x,y,w,h,north:i>=5}));
-const whiteoutFires=[[3240,2790],[3490,2080],[2870,1910],[3850,2510],[2690,2640],[3770,3090]];
-const winterScenery=[];
+ ['TIMBER',900,980],['HOUSE 01',2380,1100],['STOREHOUSE',3590,940],['HOUSE 02',5190,1180],['HOUSE 03',6530,970],
+ ['HOUSE 04',985,2630],['CLINIC',2230,2730],['HALL',3570,2550],['GROCERY',5040,2670],['HOUSE 05',6480,2750],
+ ['HOUSE 06',910,4620],['HOUSE 07',2360,4690],['POST',3600,4580],['HOUSE 08',5120,4510],['GARAGE',6320,4650],
+ ['HOUSE 09',1030,6180],['WORKSHOP',2260,6270],['HOUSE 10',3750,6190],['HOUSE 11',5030,6370],['HOUSE 12',6510,6140]
+].map(([name,x,y],i)=>{
+ const house=name.startsWith('HOUSE'),metal=['GARAGE','WORKSHOP'].includes(name);
+ return {name,x,y,house,metal,w:house?794:1040,h:house?622:806,north:i>=10,gap:metal?198:92};
+});
+const whiteoutFires=[[740,7380],[1540,6960],[2010,6060],[3440,5870],[4690,6070],[6160,5870],[7220,5570],
+ [1270,4230],[2110,3880],[3460,4150],[4370,3810],[5720,4240],[6850,3880],
+ [1630,1930],[3150,2270],[4630,1950],[6370,2180],[7440,1430]];
+const winterScenery=[],winterDoors=[],winterTracks=[];
+let winterNextCrackle=0;
+const winterSounds=new Map();
+function playWinterSound(kind,volume){
+ const ac=gunAudioContext;
+ if(!ac||ac.state!=='running'||!masterGainNode||volume<.001)return;
+ if(!winterSounds.has(kind)){
+  const breaking=kind==='break',fire=kind==='fire',metal=kind==='metal';
+  const seconds=breaking?.43:metal?.35:fire?.085:.16;
+  const buffer=ac.createBuffer(1,Math.ceil(seconds*ac.sampleRate),ac.sampleRate);
+  const samples=buffer.getChannelData(0);
+  let low=0;
+  for(let i=0;i<samples.length;i++){
+   const t=i/ac.sampleRate,noise=Math.random()*2-1;
+   low+=.13*(noise-low);
+   const envelope=Math.exp(-6*t/seconds);
+   const tone=Math.sin(t*Math.PI*2*(metal?465:126));
+   samples[i]=fire?noise*envelope:breaking?
+    (low+noise*.3)*Math.exp(-t*6)*(.3+.7*Math.cos(t*57)**6):
+    (low+(metal?.2:.45)*tone)*envelope;
+  }
+  winterSounds.set(kind,buffer);
+ }
+ const source=ac.createBufferSource(),gain=ac.createGain();
+ source.buffer=winterSounds.get(kind);source.playbackRate.value=.81+Math.random()*.38;
+ gain.gain.value=volume;source.connect(gain);gain.connect(masterGainNode);source.start();
+}
+function updateWinterAudio(){
+ if(labElapsed<winterNextCrackle)return;
+ winterNextCrackle=labElapsed+.08+Math.random()*.32;
+ let distance=290;
+ for(const [x,y] of whiteoutFires)distance=Math.min(distance,Math.hypot(player.x-x,player.y-y));
+ playWinterSound('fire',(.05+Math.random()*.12)*(1-distance/290)**2);
+}
+function winterDoor(x,y,w,h,metal=false){
+ const wall=labWall(x,y,w,h);wall.winterDoor=true;
+ winterDoors.push({x,y,w,h,wall,metal,open:false,broken:false,changed:-1});
+}
+function winterDoorDistance(d,x,y){
+ return Math.hypot(x-clamp(x,d.x,d.x+d.w),y-clamp(y,d.y,d.y+d.h));
+}
+function nearbyWinterDoor(){
+ let best=null,range=66;
+ for(const d of winterDoors){
+  if(d.broken)continue;
+  const distance=winterDoorDistance(d,player.x,player.y);
+  if(distance<range){best=d;range=distance;}
+ }
+ return best;
+}
+function changeWinterDoor(d,breakDoor=false){
+ if(!d||d.broken||breakDoor&&(d.metal||d.open))return false;
+ if(d.open&&winterDoorDistance(d,player.x,player.y)<(player.r||PLAYER_RADIUS)+2)return false;
+ d.open=!d.open;d.broken=breakDoor;d.changed=labElapsed;
+ playWinterSound(breakDoor?'break':d.metal?'metal':'wood',breakDoor?.56:.24);
+ for(const list of [walls,MELEE_SANDBOX_COLLIDERS]){
+  if(d.open){const i=list.indexOf(d.wall);if(i>=0)list.splice(i,1);}
+  else list.push(d.wall);
+ }
+ sandboxWallGridCount=-1;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
+ labShadowWallCount=-1;rebuildCombatSpatialHash();updateLaboratoryVisibility(0);
+ if(breakDoor)triggerHeadImpactScreenShake(5,player.bodyAngle);
+ return true;
+}
+function winterChargeContact(dx,dy){
+ const r=player.r||PLAYER_RADIUS;
+ for(const d of winterDoors){
+  if(d.open||d.metal)continue;
+  const distance=winterDoorDistance(d,player.x+dx,player.y+dy);
+  if(distance<=r+.1&&distance<winterDoorDistance(d,player.x,player.y)){changeWinterDoor(d,true);break;}
+ }
+}
 function setupWhiteout(){
- labPopulation=0;winterScenery.length=0;
+ WORLD_W=WORLD_H=8192;
+ winterNextCrackle=0;
+ labPopulation=0;winterScenery.length=winterDoors.length=winterTracks.length=0;
  for(const items of [armoryPrimaryPickups,armorySidearmPickups,armoryMeleePickups,consumableItems])items.length=0;
  START_CELL_ARMOR.active=false;
- for(const bounds of [[1900,1040,2880,22],[1900,1040,22,2730],[4758,1040,22,2730],[1900,3748,2880,22]])labWall(...bounds);
+ for(const bounds of [[470,470,7252,24],[470,494,24,7204],[7698,494,24,7204],[470,7698,234,24],[840,7698,6882,24]]){
+  labWall(...bounds,true).perimeter=true;
+ }
+ // A drift outside the breach keeps the playable boundary behind the entrance.
+ labWall(694,7790,156,18,true).drift=true;
+ labWall(694,7710,12,90,true).drift=true;labWall(838,7710,12,90,true).drift=true;
  const prop=(kind,x,y,w,h)=>{
   winterScenery.push({kind,x,y,w,h});
   const wall=labWall(x,y,w,h,true);wall.furniture=true;wall.lowObstacle=true;
  };
  for(const [i,r] of whiteoutRooms.entries()){
-  const {x,y,w,h,north}=r,door=north?y:y+h-16,gap=i===6?200:98;
+  const {x,y,w,h,north,gap,house,name,metal}=r,door=north?y:y+h-16;
   labWall(x,y,16,h);labWall(x+w-16,y,16,h);
   labWall(x,north?y+h-16:y,w,16);
   for(const dx of [0,(w+gap)/2])labWall(x+dx,door,(w-gap)/2,16);
+  winterDoor(x+(w-gap)/2,door,gap,16,metal);
   const put=(kind,u,v,a,b)=>prop(kind,x+u,y+v,a,b);
-  if(i===0||i===4){
-   for(let j=0;j<3;j++)for(let k=0;k<2;k++)put(i?'goods':'crate',52+j*(w-210)/2,55+k*115,106,48);
-   put('counter',48,h-97,128,46);
-  }else if(i===1){
-   put('stage',64,35,w-128,85);
-   for(let j=0;j<4;j++)for(let k=0;k<3;k++)put('bench',64+(j%2)*110+Math.floor(j/2)*298,185+k*76,88,27);
-  }else if(i===5){
-   for(let j=0;j<3;j++)put('bed',45+j*160,245,76,130);
-   put('medical',40,45,140,56);put('counter',w-138,55,100,54);
-  }else if(i===6){
-   put('truck',260,112,120,258);put('tools',40,360,175,55);
-   for(let j=0;j<4;j++)put('tire',w-92,70+j*78,50,50);
+  if(house){
+   const flip=i%2===0;
+   const room=(kind,u,v,a,b)=>put(kind,flip?w-u-a:u,north?h-v-b:v,a,b);
+   const partition=(u,v,a,b,isDoor=false)=>{
+    const left=x+(flip?w-u-a:u),top=y+(north?h-v-b:v);
+    if(isDoor)winterDoor(left,top,a,b);else labWall(left,top,a,b);
+   };
+   // Bedrooms and washrooms open onto the central living area.
+   for(const [u,len] of [[16,183],[279,236],[595,183]])partition(u,247,len,12);
+   for(const u of [199,515])partition(u,247,80,12,true);
+   partition(338,16,12,231);partition(623,16,12,231);
+   partition(623,259,12,36);partition(623,295,12,76,true);partition(623,371,12,65);
+   partition(623,436,155,12);
+   partition(292,460,12,146);partition(490,460,12,146);
+   partition(304,460,56,12);partition(434,460,56,12);partition(360,460,74,12,true);
+   room('bed',41,38,90,164);room('counter',169,34,128,52);
+   room('counter',377,36,202,53);room('stove',369,140,62,62);
+   room('goods',652,42,99,50);room('sink',649,202,107,39);
+   room('toilet',688,380,49,47);room('sink',653,268,82,37);
+   room('sofa',43,344,72,176);room('rugtable',178,352,89,63);
+   room('counter',537,508,177,58);room('bench',313,510,31,82);
+   room('stove',43,546,52,50);
+  }else if(name==='HALL'){
+   put('stage',55,40,w-110,151);
+   for(let j=0;j<4;j++)for(let k=0;k<4;k++)put('bench',80+(j%2)*186+Math.floor(j/2)*536,266+k*111,155,39);
+  }else if(name==='CLINIC'){
+   for(let j=0;j<5;j++){put('bed',64+j*183,58,87,169);put('medical',64+j*183,303,119,51);}
+   put('medical',57,570,260,72);put('bench',716,641,222,45);
+  }else if(metal){
+   put('truck',201,192,120,258);put('truck',737,274,120,258);put('tools',48,684,354,69);
+   for(let j=0;j<6;j++)put('tire',w-102,75+j*102,50,50);
   }else{
-   put('bed',43,50,76,123);put('stove',w-105,46,62,62);put('rugtable',w/2-49,143,99,61);
-   put('counter',w-145,h-84,106,44);
+   for(let j=0;j<5;j++)for(let k=0;k<4;k++)put(name==='GROCERY'?'goods':name==='POST'?'counter':'crate',66+j*188,153+k*133,111,54);
+   put('counter',58,north?44:h-118,220,55);
   }
  }
  for(const [x,y] of whiteoutFires)labWall(x-13,y-13,26,26,true).lowObstacle=true;
- for(const [x,y] of [[2700,2150],[3660,2650],[4160,1940]])prop('truck',x,y,96,191);
- for(const [x,y,n] of [[2210,2050,5],[4040,2760,6],[3030,2900,3],[3520,2900,3],[2860,1180,5]])
-  for(let i=0;i<n;i++)prop('fence',x+i*60,y,60,10);
- for(let i=0;i<210;i++){
-  const x=1970+(i*557)%2690,y=1110+(i*379)%2550;
-  if(x<2080||x>4540||y<1220||y>3550&&Math.abs(x-3340)>200)prop('pine',x,y,18,18);
+ for(const [x,y] of [[900,7150],[3140,4480],[5600,3460],[2040,1910],[6950,5610],[3780,3740]])prop('truck',x,y,96,191);
+ for(const r of whiteoutRooms){
+  for(let i=0;i<5;i++)prop('fence',r.x+25+i*60,r.y+(r.north?r.h+92:-92),60,10);
+  for(let j=0;j<3;j++)prop('pine',r.x-108,r.y+126+j*145,18,18);
  }
  sandboxWallGridCount=-1;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
- player.x=3340;player.y=2830;player.angle=player.bodyAngle=player.headAngle=player.weaponAngle=-Math.PI/2;
+ player.x=770;player.y=7638;player.angle=player.bodyAngle=player.headAngle=player.weaponAngle=-Math.PI/2;
  applyLaboratoryLoadout();camera.x=player.x-W/2;camera.y=player.y-H/2;
  buildLaboratoryChunks();buildLaboratoryVisibilityIndex();updateLaboratoryVisibility(0);rebuildCombatSpatialHash();
 }
@@ -28295,20 +28445,29 @@ function paintWhiteout(c,t){
  const box=(x,y,w,h,color)=>{c.fillStyle=color;c.fillRect(x,y,w,h);};
  const near=(x,y,w,h)=>x<t.x+512&&x+w>t.x&&y<t.y+512&&y+h>t.y;
  box(t.x,t.y,512,512,'#a3baca');
- for(const [x,y,w,h] of [[3210,1790,260,2050],[2040,1970,2580,145],[2060,2640,2540,210],[2840,1450,154,1920],[3750,1350,145,2080]]){
+ for(const [x,y,w,h] of [[680,4030,6820,232],[690,2070,6650,174],[680,5770,6700,188],[680,7290,6820,166],
+    [682,1980,176,5718],[1910,770,172,6610],[3330,740,174,6640],[4730,790,174,6590],[5960,780,184,6600],[7450,790,146,6620]]){
+  if(!near(x,y,w,h))continue;
   box(x,y,w,h,'#8fa8bb');
   for(const d of [-45,-39,39,45])box(x+(h>w?w/2+d:0),y+(h>w?0:h/2+d),h>w?4:w,h>w?h:4,'#829eb3');
  }
  for(let i=0;i<1650;i++)box(t.x+Math.floor(rand()*512),t.y+Math.floor(rand()*512),2+rand()**4*42,1+rand()*3,i%3?'#e3f6ff37':'#42577124');
- for(const {x,y,w,h,north,name} of whiteoutRooms){
+ for(const {x,y,w,h,north,name,gap} of whiteoutRooms){
   if(!near(x-40,y-40,w+80,h+80))continue;
   box(x-12,y-12,w+24,h+24,'#d6e4ed');box(x+10,y+12,w+12,h+15,'#60788d');
+  const porch=north?y-54:y+h;
+  for(let j=0;j<6;j++)box(x+(w-gap)/2-16,porch+j*9,gap+32,8,j%2?'#8e8172':'#978a7b');
+  for(const side of [-1,1]){
+   const lamp=x+w/2+side*(gap/2+17),ly=north?y-5:y+h+5;
+   box(lamp-6,ly-6,12,12,'#41352c');box(lamp-4,ly-4,8,8,'#fff1ba');
+   winterGlow(c,lamp,ly,92,'#ffb553a6');
+  }
   box(x,y,w,h,'#423536');
   for(let j=16;j<h-16;j+=12){
    box(x+16,y+j,w-32,11,['#795c4b','#715746','#836451'][(j/12|0)%3]);
    for(let k=38+(j*17)%117;k<w-16;k+=124)box(x+k,y+j,2,11,'#493a35');
   }
-  const door=north?y:y+h-16,gap=name==='07 GARAGE'?200:98;
+  const door=north?y:y+h-16;
   box(x+(w-gap)/2,door,gap,16,'#948277');
   for(const dx of [60,w-123]){
    box(x+dx,north?y+h-13:y+4,63,8,'#c2dce2');
@@ -28317,7 +28476,25 @@ function paintWhiteout(c,t){
   c.font='bold 13px monospace';c.fillStyle='#ede1c8';c.fillText(name,x+24,y+h-24);
  }
  for(const wall of walls){
-  const {x,y,w,h}=wall;if(wall.visionTransparent||!near(x,y,w,h))continue;
+  if(!wall.perimeter&&!wall.drift)continue;
+  const {x,y,w,h}=wall;
+  if(!near(x-25,y-25,w+50,h+50))continue;
+  if(wall.drift){box(x-7,y-8,w+14,h+18,'#dceaf3');continue;}
+  c.save();c.translate(x,y);if(h>w){c.translate(w,0);c.rotate(Math.PI/2);}
+  const len=Math.max(w,h);
+  box(0,1,len,25,'#526374');box(0,3,len,17,'#4f4039');
+  for(let k=0;k<len;k+=13){
+   const mesh=k%520<130;
+   box(k,2,Math.min(12,len-k),20,mesh?'#899ba3':k%3?'#785b46':'#936e50');
+   if(mesh){box(k,10,12,2,'#4e5558');box(k+5,2,2,20,'#555c60');}
+   if(k%130===0){box(k,-3,16,30,'#453934');box(k+1,-2,14,10,'#e2eff4');}
+   box(k,0,12,3+k%6,'#d3e1eb');
+  }
+  c.restore();
+ }
+ for(let i=0;i<13;i++)box(698+(i*47)%146,7698+Math.sin(i*4)*36,6,17+i%9,'#795e47');
+ for(const wall of walls){
+  const {x,y,w,h}=wall;if(wall.winterDoor||wall.visionTransparent||!near(x,y,w,h))continue;
   box(x,y,w,h,'#282326');box(x+2,y+2,w-4,h-4,'#574239');box(x,y,w,3,'#d5e6ec');
  }
  for(const {kind,x,y,w,h} of winterScenery){
@@ -28326,6 +28503,9 @@ function paintWhiteout(c,t){
   const b=(u,v,a,d,col)=>box(u,v,a,d,col);
   b(5,7,w,h,'#1e25344f');b(0,0,w,h,'#30292a');b(3,3,w-6,h-6,'#916b4c');b(3,3,w-6,3,'#c39870');
   switch(kind){
+   case 'sofa':b(2,2,w-4,h-4,'#354e50');for(let j=0;j<3;j++)b(12,10+j*52,w-20,49,'#597b73');break;
+   case 'sink':b(3,3,w-6,h-6,'#dfdbcb');b(13,7,w-26,h-12,'#899da4');b(w/2,2,6,14,'#566671');break;
+   case 'toilet':b(0,0,w,h,'#deddd1');b(3,14,w-6,3,'#70767b');b(10,22,w-20,19,'#8fa4b0');break;
    case 'pine':
     c.translate(9,9);
     for(let j=0;j<3;j++)for(let k=0;k<9;k++){
@@ -28363,6 +28543,10 @@ function drawWhiteoutFires(){
   for(const angle of [-.72,.86]){
    ctx.save();ctx.rotate(angle);ctx.fillStyle='#592818';ctx.fillRect(-12,-3,24,6);ctx.fillStyle='#d48542';ctx.fillRect(-11,-2,22,2);ctx.restore();
   }
+  for(let i=0;i<5;i++){
+   const f=(labElapsed*.38+i/5)%1;
+   ctx.fillStyle='rgba(56,61,67,'+(.22*(1-f))+')';ctx.beginPath();ctx.arc(80*f+6*Math.sin(t*.2+i),-12-49*f,6+f*18,0,7);ctx.fill();
+  }
   for(let i=0;i<6;i++){
    const h=10+6*Math.sin(t+i*4),u=-9+i*3;
    ctx.fillStyle='#ff8421';ctx.fillRect(u,-h,4,h+4);ctx.fillStyle='#ffe594';ctx.fillRect(u,-h*.55,3,h*.55+2);
@@ -28390,6 +28574,7 @@ function drawWhiteoutSnow(){
  ctx.restore();
 }
 function setupLaboratory(){
+ WORLD_W=7200;WORLD_H=4800;
  selectedFacilityMap=facilityMapSelect.value||selectedFacilityMap;
  for(const [key,select] of Object.entries(labLoadoutSelects))labLoadout[key]=select.value;
  activeFacilityMap=selectedFacilityMap;
@@ -29108,7 +29293,8 @@ function buildLaboratoryChunks(){
   chunk.image=null;
  }
  labChunks=[];labChunkClock=0;
- for(let y=512;y<4608;y+=512)for(let x=1024;x<6144;x+=512){
+ const winter=activeFacilityMap==='whiteout';
+ for(let y=winter?0:512;y<(winter?8192:4608);y+=512)for(let x=winter?0:1024;x<(winter?8192:6144);x+=512){
   labChunks.push({x,y,image:null,lastUsed:0});
  }
 }
@@ -29196,7 +29382,7 @@ function drawLaboratoryFloor(){
   }
  }
  trimLaboratoryChunkCache();
- if(activeFacilityMap==='whiteout')drawWhiteoutFires();
+ if(activeFacilityMap==='whiteout'){drawWinterDetails();drawWhiteoutFires();}
  // Ground decal chunks are drawn by the existing drawWeaponDebris layer.
 }
 function buildLaboratoryVisibilityIndex(){
@@ -29313,7 +29499,7 @@ update=function(dt){
  updateFacilityVoices(dt);if(!labActive)return;
  updateLaboratoryAlarm(dt);
  labElapsed+=dt;updateLaboratoryVisibility(dt);
- if(activeFacilityMap==='whiteout')return;
+ if(activeFacilityMap==='whiteout'){updateWinterAudio();return;}
  for(let i=enemyWeaponDrops.length-1;i>=0;i--)if(!WEAPON_BY_ID[enemyWeaponDrops[i].weaponId])enemyWeaponDrops.splice(i,1);
  labComplete=labPopulation>0&&simulationEnemies.length===labPopulation&&simulationEnemies.every(a=>a.hp<=0);
  updateFacilityChatter(dt);
@@ -29388,6 +29574,7 @@ function drawFacilityMissionSideCard(){
 drawVerticalSideHud=function(){
  facilityBaseHud();
  drawFacilityMissionSideCard();
+ if(labActive&&activeFacilityMap==='whiteout')drawWinterPrompt();
  if(!labActive||inventory.open||playerDeath.active)return;
 };
 const facilityWeaponName=localizedWeaponName;
