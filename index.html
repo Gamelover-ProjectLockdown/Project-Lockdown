@@ -28457,7 +28457,9 @@ function setupWhiteout(){
    // Bedrooms and washrooms open onto the central living area.
    for(const [u,len] of [[16,183],[279,236],[595,183]])partition(u,247,len,12);
    for(const u of [199,515])partition(u,247,80,12,true);
-   partition(338,16,12,231);partition(623,16,12,231);
+   partition(338,16,12,231);
+   // Open pantry passage between the shelves and sink, mirrored with the house.
+   partition(623,16,12,88);partition(623,192,12,55);
    partition(623,259,12,36);partition(623,295,12,76,true);partition(623,371,12,65);
    partition(623,436,155,12);
    partition(292,460,12,146);partition(490,460,12,146);
