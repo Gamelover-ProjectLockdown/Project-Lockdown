@@ -1039,7 +1039,7 @@ const WEAPON_DEFS=[
   {
     id:'smg',name:'.22 LR SUBMACHINE GUN',shortName:'SUBMACHINE GUN',
     fireMode:'AUTO',fireModes:['SEMI','AUTO'],automatic:true,
-    magazineType:'smg22',magazineLabel:'30-RD SMG MAG',magSize:30,
+    magazineType:'smg22',magazineLabel:'40-RD SMG MAG',magSize:40,
     range:920,reloadTime:1.78,fireDelay:.062,recoilImpulse:45,
     accuracyBase:.009,moveSpread:.016,sprintSpread:.050,
     turnSpread:.34,bloomPerShot:.0085,maxBloom:.085,bloomRecovery:.060,
@@ -1161,7 +1161,7 @@ function isSmgId(id){return id==='smg'||id==='smg9';}
 WEAPON_DEFS.splice(WEAPON_DEFS.findIndex(d=>d.id==='smg')+1,0,{
   ...WEAPON_DEFS.find(d=>d.id==='smg'),id:'smg9',receiverId:'smg',
   name:'9mm SUBMACHINE GUN',shortName:'9mm SMG',defaultAmmo:'nine',
-  magazineType:'smg9',magazineLabel:'24-RD 9mm SMG MAG',magSize:24,
+  magazineType:'smg9',magazineLabel:'30-RD 9mm SMG MAG',magSize:30,
   fireDelay:.08,recoilImpulse:59,reloadTime:1.88
 });
 SystemCombat.bonuses.smg9=[...SystemCombat.bonuses.smg];
@@ -1303,6 +1303,12 @@ function createMagazine(magazineType,capacity,rounds=[]){
   };
 }
 
+function fullSmg22Magazine(ammo='standard'){
+  const {magazineType,magSize}=WEAPON_BY_ID.smg;
+  const rounds=typeof ammo==='function'?Array.from({length:magSize},(_,i)=>ammo(i)):Array(magSize).fill(ammo);
+  return createMagazine(magazineType,magSize,rounds);
+}
+
 function createWeaponState(def,magazine){
   // 총 장탄수는 그대로 두되 최상단 한 발은 실제 약실에 분리 보관한다.
   const chamberRound=magazine&&magazine.rounds.length
@@ -1440,7 +1446,7 @@ const weaponStates={
   plasmaPistol:createWeaponState(WEAPON_BY_ID.plasmaPistol,null),
   smg:createWeaponState(
     WEAPON_BY_ID.smg,
-    createMagazine('smg22',30,Array(30).fill('standard'))
+    fullSmg22Magazine()
   ),
   battleRifle:createWeaponState(
     WEAPON_BY_ID.battleRifle,
@@ -1513,8 +1519,8 @@ const inventory={
     createMagazine('pistol22',20,Array(20).fill('standard')),
     createMagazine('pistol22',20,Array(20).fill('standard')),
     createMagazine('pistol22',20,Array(20).fill('standard')),
-    createMagazine('smg22',30,Array(30).fill('standard')),
-    createMagazine('smg22',30,Array(30).fill('standard')),
+    fullSmg22Magazine(),
+    fullSmg22Magazine(),
     createMagazine('rifle762',10,Array(10).fill('rifle762')),
     createMagazine('rifle762',10,Array(10).fill('rifle762')),
     createMagazine('rifle762Banana30',30,Array(30).fill('rifle762')),
@@ -2392,15 +2398,15 @@ function createGuard(x,y,stateTime=0,strafe=1,role='guard'){
   if(soldier){
     actorWeaponStates.smg=createWeaponState(
       WEAPON_BY_ID.smg,
-      createMagazine('smg22',30,Array(30).fill('standard'))
+      fullSmg22Magazine()
     );
   }
 
   // 삽입 탄창은 각 weaponState 안에 있고, 여기는 플레이어 inventory.magazines와
   // 동일한 역할의 실제 예비 탄창 목록이다.
   const actorInventoryMagazines=soldier?[
-    createMagazine('smg22',30,Array(30).fill('standard')),
-    createMagazine('smg22',30,Array(30).fill('tracer')),
+    fullSmg22Magazine(),
+    fullSmg22Magazine('tracer'),
     createMagazine('pistol22',20,Array(20).fill('standard')),
     createMagazine('pistol22',20,Array(20).fill('tracer'))
   ]:[
@@ -6325,7 +6331,7 @@ function restartGame(){
   );
   weaponStates.plasmaPistol=createWeaponState(WEAPON_BY_ID.plasmaPistol,null);
   weaponStates.smg=createWeaponState(
-    WEAPON_BY_ID.smg,createMagazine('smg22',30,Array(30).fill('standard'))
+    WEAPON_BY_ID.smg,fullSmg22Magazine()
   );
   weaponStates.assaultRifle=createWeaponState(
     WEAPON_BY_ID.assaultRifle,createMagazine('rifle556',30,Array(30).fill('rifle556'))
@@ -6359,8 +6365,8 @@ inventory.selectedMagazineByType={pistol22:0,revolver22:0,smg22:0,smg9:0,rifle76
     createMagazine('pistol22',20,Array(20).fill('standard')),
     createMagazine('pistol22',20,Array(20).fill('standard')),
     createMagazine('pistol22',20,Array(20).fill('standard')),
-    createMagazine('smg22',30,Array(30).fill('standard')),
-    createMagazine('smg22',30,Array(30).fill('standard')),
+    fullSmg22Magazine(),
+    fullSmg22Magazine(),
     createMagazine('rifle556',30,Array(30).fill('rifle556')),
     createMagazine('rifle556',30,Array(30).fill('rifle556')),
     createMagazine('rifle556',30,Array(30).fill('rifle556')),
@@ -15846,7 +15852,7 @@ function drawWorkbenchMagazine(magazine,def,x,top){
   const loaded=magazine.rounds.length;
   const pitch=(height-45)/Math.max(1,capacity-1);
   const roundW=lmg?68:(rifle?58:(assault?46:(smg?38:36)));
-  const roundH=rifle?6.4:((assault||lmg)?5.5:5);
+  const roundH=smg?Math.min(5,pitch):rifle?6.4:((assault||lmg)?5.5:5);
   const topRoundY=top+22;
   const curveAt=y=>banana?22*Math.pow(clamp((y-top)/height,0,1),1.5):0;
   const bananaBodyPath=(start,end,inset)=>{
@@ -22952,7 +22958,7 @@ function resetMeleeSandbox(){
   weaponStates.plasmaPistol=createWeaponState(WEAPON_BY_ID.plasmaPistol,null);
   weaponStates.smg=createWeaponState(
     WEAPON_BY_ID.smg,
-    createMagazine('smg22',30,Array(30).fill('standard'))
+    fullSmg22Magazine()
   );
   weaponStates.auto762Rifle=createWeaponState(WEAPON_BY_ID.auto762Rifle,
     createMagazine('rifle762Banana30',30,Array(30).fill('rifle762')));
@@ -22998,9 +23004,9 @@ inventory.selectedMagazineByType={pistol22:0,revolver22:0,smg22:0,smg9:0,rifle76
     createMagazine('pistol22',20,Array(20).fill('standard')),
     createMagazine('pistol22',20,Array(20).fill('tracer')),
     createMagazine('pistol22',20,Array.from({length:20},(_,i)=>i%2?'tracer':'standard')),
-    createMagazine('smg22',30,Array(30).fill('standard')),
-    createMagazine('smg22',30,Array(30).fill('standard')),
-    createMagazine('smg22',30,Array.from({length:30},(_,i)=>i%3?'standard':'tracer')),
+    fullSmg22Magazine(),
+    fullSmg22Magazine(),
+    fullSmg22Magazine(i=>i%3?'standard':'tracer'),
     createMagazine('rifle762',10,Array(10).fill('rifle762')),
     createMagazine('rifle762Banana30',30,Array(30).fill('rifle762')),
     createMagazine('rifle762Banana30',30,Array(30).fill('rifle762')),
@@ -31401,7 +31407,7 @@ function configureFacilityCarriedWeapons(rooms){
  for(const a of simulationEnemies){
   const researcher=a.enemyType.id==='researcher';
   if(!a.storedSidearm){a.storedSidearm=createWeaponState(WEAPON_BY_ID.pistol,createMagazine('pistol22',20,Array(20).fill('standard')));for(let i=0;i<2;i++)a.pistolMagazines.push(createMagazine('pistol22',20,Array(20).fill('standard')));}
-  if(!a.primarySlots.some(Boolean)){a.primarySlots[0]=createWeaponState(WEAPON_BY_ID.smg,createMagazine('smg22',30,Array(30).fill('standard')));for(let i=0;i<2;i++)a.pistolMagazines.push(createMagazine('smg22',30,Array(30).fill('standard')));}
+  if(!a.primarySlots.some(Boolean)){a.primarySlots[0]=createWeaponState(WEAPON_BY_ID.smg,fullSmg22Magazine());for(let i=0;i<2;i++)a.pistolMagazines.push(fullSmg22Magazine());}
   if(researcher&&activeFacilityMap==='lab'){
    const r=rooms[a.facilityRoom];if(!r)continue;
    let locker=lockers.get(r);
