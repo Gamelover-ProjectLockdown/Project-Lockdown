@@ -885,10 +885,9 @@ window.addEventListener('mousedown',event=>{
 },true);
 // 테스트장의 시야만 살짝 당긴다. HUD/인벤은 원래 해상도로 그려 글자가 뭉개지지 않는다.
 const SANDBOX_CAMERA_ZOOM=1.32;
-const SANDBOX_ADS_ZOOM=1.38;
 let WORLD_W=7200,WORLD_H=4800;
 
-// 장거리 조준 시 카메라가 앞서 나가도 화면 밖까지 이어지도록 넉넉히 둔다.
+// Lighting rays extend past the visible square.
 const FOV_RADIUS=900;
 const FOV_ANGLE=Math.PI;
 // 조력자 확정 시야. v12보다는 조금 넓혀 지나치게 소극적인 반응을 완화한다.
@@ -2678,8 +2677,8 @@ function allyConfirmedVision(ally,target,maxDistance=ALLY_CONFIRM_FOV_RADIUS){
   const dx=target.x-ally.x,dy=target.y-ally.y;
   const d=Math.hypot(dx,dy);
   const limit=Math.min(maxDistance,ALLY_CONFIRM_FOV_RADIUS);
-  if(d>limit)return false;
   const targetAngle=Math.atan2(dy,dx);
+  if(d>limit||d>forwardStraightSightReach(targetAngle))return false;
   if(Math.abs(normAngle(targetAngle-ally.angle))>ALLY_CONFIRM_FOV_ANGLE/2)return false;
   if(lineBlocked(ally.x,ally.y,target.x,target.y))return false;
   return true;
@@ -2748,7 +2747,7 @@ function nearestLivingEnemy(ally,maxDistance=ALLY_CONFIRM_FOV_RADIUS){
 
 function nearestHostileForGuard(guard,maxDistance=900){
   const revenge=guard.revengeTargetRef;
-  if(actorAlive(revenge)&&visibleActorFrom(guard,revenge,1150)){
+  if(actorAlive(revenge)&&guardCanSeeTarget(guard,revenge)){
     return{actor:revenge,distance:actorDistance(guard,revenge),revenge:true};
   }
 
@@ -2759,7 +2758,7 @@ function nearestHostileForGuard(guard,maxDistance=900){
     const d=actorDistance(guard,candidate);
     if(d>=bestDistance)continue;
     const a=Math.atan2(candidate.y-guard.y,candidate.x-guard.x);
-    if(d>FOV_RADIUS)continue;
+    if(d>forwardStraightSightReach(a))continue;
     if(Math.abs(normAngle(a-guard.angle))>FOV_ANGLE/2)continue;
     if(lineBlocked(guard.x,guard.y,candidate.x,candidate.y))continue;
     best=candidate;bestDistance=d;
@@ -2769,7 +2768,7 @@ function nearestHostileForGuard(guard,maxDistance=900){
   if(actorAlive(current)){
     const d=actorDistance(guard,current);
     const a=Math.atan2(current.y-guard.y,current.x-guard.x);
-    const visible=d<=maxDistance&&d<=FOV_RADIUS&&
+    const visible=d<=maxDistance&&d<=forwardStraightSightReach(a)&&
       Math.abs(normAngle(a-guard.angle))<=FOV_ANGLE/2&&
       !lineBlocked(guard.x,guard.y,current.x,current.y);
     if(visible&&(!best||best===current||bestDistance>d*.72)){
@@ -4513,67 +4512,29 @@ function aimedMovementSpeed(sprinting=false){
   return PLAYER_SPEED*(sprinting?1.02:.68);
 }
 
-const adsCameraLeadByWeapon=Object.create(null);
-try{
-  const saved=JSON.parse(readPreference('lockdownAdsCameraByWeapon','{}'));
-  for(const def of WEAPON_DEFS)if(Number.isFinite(saved?.[def.id]))adsCameraLeadByWeapon[def.id]=clamp(saved[def.id],0,220);
-}catch{}
-function currentAdsCameraLeadDistance(){return adsCameraLeadByWeapon[currentWeaponDef().id]??156;}
-const WEAPON_ADS_CAMERA_MAX={pistol9:110,governmentRevolver:110,pistol:110,revolver:110,heavyRevolver:110,plasmaPistol:110,sawedOff:115,
-  smg:145,shotgun:178,pumpShotgun:190,assaultRifle:180,lmg:180,battleRifle:220,grenadeLauncher:220};
-let adsCameraLeadNoticeUntil=0;
-function adjustAdsCameraLead(delta){
-  adsCameraLeadByWeapon[currentWeaponDef().id]=clamp(currentAdsCameraLeadDistance()+delta,0,220);
-  savePreference('lockdownAdsCameraByWeapon',JSON.stringify(adsCameraLeadByWeapon));
-  adsCameraLeadNoticeUntil=lightingTime+1.4;
-}
-function cameraAimLead(){
-  const offset=pointerCameraOffset();return Math.hypot(offset.x,offset.y);
-}
-function pointerCameraOffset(){
-  if(teamSandbox.active&&player.battleTeam&&!teamSandbox.editing)return{x:0,y:0};
-  // Screen-space intent avoids camera -> world cursor -> camera positive feedback.
-  const half=GAME_VIEW_SIZE*.5;
-  const dx=clamp(mouse.x-W*.5,-half,half),dy=clamp(mouse.y-H*.5,-half,half);
-  const distance=Math.hypot(dx,dy);
-  if(distance<half*.12)return{x:0,y:0};
-  const amount=smoothStep01(clamp((distance/half-.12)/.88,0,1));
-  const maximum=grenadeState.equipped?110:(WEAPON_ADS_CAMERA_MAX[currentWeaponDef().id]??220);
-  const lead=maximum*amount*smoothStep01(player.aimBlend);
-  return{x:dx/distance*lead,y:dy/distance*lead};
-}
-function playerCameraAimAngle(){
-  // Follow the actor's stable aiming axis, excluding mouse jumps and recoil sway.
-  return meleeState.active?player.bodyAngle:player.weaponAngle;
-}
+// The unscoped view is fixed. Stance and equipment affect handling only.
 function aimedCameraTarget(){
-  const offset=pointerCameraOffset();
-  return{
-    x:clamp(player.x-W/2+offset.x,0,WORLD_W-W),
-    y:clamp(player.y-H/2+offset.y,0,WORLD_H-H)
-  };
+  return {x:clamp(player.x-W/2,0,WORLD_W-W),y:clamp(player.y-H/2,0,WORLD_H-H)};
 }
 function updatePlayerAimCamera(dt){
+  const follow=dt>0?1-Math.exp(-dt*6.5):1;
   if(teamSandbox.active&&player.battleTeam&&!teamSandbox.editing){
+    if(player.hp<=0)return;
     const view=teamViewport();
-    teamSandbox.zoom=view.w/(2*teamPlayerSightReach());
-    camera.x=player.x-view.w/(2*teamSandbox.zoom);
-    camera.y=player.y-view.h/(2*teamSandbox.zoom);
+    teamSandbox.zoom=currentSandboxCameraZoom();
+    camera.x+=(player.x-view.w/(2*teamSandbox.zoom)-camera.x)*follow;
+    camera.y+=(player.y-view.h/(2*teamSandbox.zoom)-camera.y)*follow;
     clampTeamCamera();
     return;
   }
-  const target=aimedCameraTarget(),follow=1-Math.exp(-dt*6.5);
+  const target=aimedCameraTarget();
   camera.x=clamp(camera.x+(target.x-camera.x)*follow,0,WORLD_W-W);
   camera.y=clamp(camera.y+(target.y-camera.y)*follow,0,WORLD_H-H);
 }
 
 function forwardStraightSightReach(angle=player.angle){
-  const zoom=currentSandboxCameraZoom();
-  const cx=Math.abs(Math.cos(angle)),sy=Math.abs(Math.sin(angle));
-  const horizontal=cx>.0001?GAME_VIEW_SIZE*.5/(zoom*cx):Infinity;
-  const vertical=sy>.0001?GAME_VIEW_SIZE*.5/(zoom*sy):Infinity;
-  const offset=pointerCameraOffset();
-  return offset.x*Math.cos(angle)+offset.y*Math.sin(angle)+Math.min(horizontal,vertical);
+  const half=GAME_VIEW_SIZE*.5/currentSandboxCameraZoom();
+  return half/Math.max(Math.abs(Math.cos(angle)),Math.abs(Math.sin(angle)));
 }
 
 function weaponWallFoldAngle(def){
@@ -7928,7 +7889,7 @@ function guardCanSeeTarget(guard,target,distance=null,targetAngle=null){
   if(!actorAlive(target))return false;
   if(distance===null)distance=actorDistance(guard,target);
   if(targetAngle===null)targetAngle=Math.atan2(target.y-guard.y,target.x-guard.x);
-  if(distance>FOV_RADIUS)return false;
+  if(distance>forwardStraightSightReach(targetAngle))return false;
   if(Math.abs(normAngle(targetAngle-guard.angle))>FOV_ANGLE/2)return false;
   if(lineBlocked(guard.x,guard.y,target.x,target.y))return false;
   return true;
@@ -11704,7 +11665,6 @@ canvas.addEventListener('wheel',event=>{
   }
   if(!gameplayCrosshairVisible()||event.ctrlKey||!event.deltaY)return;
   event.preventDefault();
-  // Camera reach is now controlled by pointer distance, not a saved wheel setting.
 },{passive:false});
 canvas.addEventListener('mousemove',event=>{
   if(inventory.open){
@@ -15337,13 +15297,6 @@ function crosshairAccuracyEnvelope(){
 function drawCrosshair(){
   if(!gameplayCrosshairVisible())return;
   if(!insideCombatViewport(mouse.x,mouse.y))return;
-  if(lightingTime<adsCameraLeadNoticeUntil){
-    ctx.save();ctx.textAlign='center';ctx.font='bold 12px monospace';
-    ctx.fillStyle='rgba(5,8,10,.85)';ctx.fillRect(W/2-135,H-119,270,27);
-    ctx.fillStyle='#ece5ce';
-    ctx.fillText(`${uiLanguage==='ko'?'정조준 카메라 거리':'ADS CAMERA DISTANCE'} ${Math.round(currentAdsCameraLeadDistance()/220*100)}%`,W/2,H-101);
-    ctx.restore();
-  }
   const playerPoint=worldToViewportScreen(player.x,player.y);
   const aimDistance=clamp(
     Math.hypot(mouse.x-playerPoint.x,mouse.y-playerPoint.y),30,640
@@ -25093,35 +25046,19 @@ function fireSimulationEnemyPistol(enemy){
   return true;
 }
 
-function simulationEnemySightReach(angle,enemy,adsOverride=null){
-  // 평상시에는 플레이어의 비조준 화면과 같은 방향별 시야를 쓴다.
-  // 경계·수색·교전 중 정조준이 올라오면 플레이어와 같은 확대/전방 시야 확장을 적용한다.
-  const ads=adsOverride===null?smoothStep01(enemy.adsBlend||0):smoothStep01(adsOverride);
-  const zoom=SANDBOX_CAMERA_ZOOM+(SANDBOX_ADS_ZOOM-SANDBOX_CAMERA_ZOOM)*ads;
-  const sightWeapon=enemy.pistolState?.weaponId||enemy.weaponId||'pistol';
-  const lead=14+(WEAPON_ADS_CAMERA_MAX[sightWeapon]||WEAPON_ADS_CAMERA_MAX.pistol)*ads;
-  const cx=Math.abs(Math.cos(angle)),sy=Math.abs(Math.sin(angle));
-  const horizontal=cx>.0001?GAME_VIEW_SIZE*.5/(zoom*cx):Infinity;
-  const vertical=sy>.0001?GAME_VIEW_SIZE*.5/(zoom*sy):Infinity;
-  return Math.max(0,Math.min(FOV_RADIUS,lead+Math.min(horizontal,vertical))-(enemy.customCompanion&&!enemy.standardAllyAI?0:24));
+function simulationEnemySightReach(angle){
+  return forwardStraightSightReach(angle);
 }
 
-function simulationEnemyCanSeePlayer(enemy,target=enemy.combatTarget||player,trackingRange=0){
+function simulationEnemyCanSeePlayer(enemy,target=enemy.combatTarget||player){
   if(target===player&&diagnosticSettings.observerMode)return false;
   if(enemy.hp<=0||target.hp<=0)return false;
   const dx=target.x-enemy.x,dy=target.y-enemy.y;
   const distance=Math.hypot(dx,dy);
   const angle=Math.atan2(dy,dx);
-  // Team battles use the current equipment's aimed reach as a circular base sight radius.
-  const sightReach=teamSandbox.active
-    ?simulationEnemySightReach(0,enemy,1)*2
-    :simulationEnemySightReach(angle,enemy);
-  if(distance>(teamSandbox.active?sightReach:Math.max(trackingRange,sightReach)))return false;
+  if(distance>simulationEnemySightReach(angle))return false;
+  if(Math.abs(normAngle(angle-enemy.angle))>FOV_ANGLE/2)return false;
   if(lineBlocked(enemy.x,enemy.y,target.x,target.y))return false;
-  // 바로 등 뒤까지 파고든 상대는 좁은 정면 시야 밖이어도 움직임/기척으로 알아챈다.
-  // 벽과 다른 인물에 가려진 경우까지 투시하는 감지는 아니다.
-  // Hearing/memory remain separate from the shared 180-degree visual cone.
-  if(!teamSandbox.active&&Math.abs(normAngle(angle-enemy.angle))>Math.PI/2)return false;
   if(distance<.001)return true;
   const ux=dx/distance,uy=dy/distance;
   for(const subject of combatSubjectsAlongSegment(enemy.x,enemy.y,target.x,target.y,SUBJECT_OCCLUDER_RADIUS+4)){
@@ -25443,7 +25380,7 @@ function simulationEnemyFarHeadBurst(enemy,target,distance){
   const def=WEAPON_BY_ID[enemy.weaponState?.weaponId||enemy.pistolState?.weaponId];
   if(!def?.automatic)return false;
   const angle=Math.atan2(target.y-enemy.y,target.x-enemy.x);
-  const sight=simulationEnemySightReach(angle,enemy,1);
+  const sight=simulationEnemySightReach(angle);
   const effectiveRange=Math.max(120,Math.min(sight,def.range||sight));
   return distance>=effectiveRange*.65;
 }
@@ -25453,7 +25390,7 @@ function simulationEnemyAutomaticPlan(enemy,distance,def){
   const trained=['soldier','riot','incompleteSuper','superSoldier'].includes(id);
   const target=enemy.combatTarget||player;
   const targetAngle=Math.atan2(target.y-enemy.y,target.x-enemy.x);
-  const maxSight=simulationEnemySightReach(targetAngle,enemy,1);
+  const maxSight=simulationEnemySightReach(targetAngle);
   const effectiveRange=Math.max(120,Math.min(maxSight,def.range||maxSight));
   const rangeRatio=distance/effectiveRange;
   let band,burst,pause;
@@ -26259,14 +26196,10 @@ function planGrenadeEscape(actor){
       (superActor?.12+Math.random()*.32:.25+Math.random()*.48);
     const oldAngle=plan?.angle;
     actor.grenadeEscape=plan={source:focus.g,ready,next:ready>lightingTime?Math.min(ready,lightingTime+.1):lightingTime+.1,
-      active:lightingTime>=ready,angle:null,trackedTarget:tracked?plan.trackedTarget:null,
-      trackingRange:tracked?plan.trackingRange:0};
+      active:lightingTime>=ready,angle:null,trackedTarget:tracked?plan.trackedTarget:null};
     const opponent=actor.isAlly&&!actor.standardAllyAI?actor.targetRef:actor.combatTarget;
     if(superActor&&actor.cachedSeesPlayer&&opponent?.hp>0){
-      const bearing=Math.atan2(opponent.y-actor.y,opponent.x-actor.x);
-      if(plan.trackedTarget!==opponent)plan.trackingRange=0;
       plan.trackedTarget=opponent;
-      plan.trackingRange=Math.max(plan.trackingRange,simulationEnemySightReach(bearing,actor));
     }
     if(plan.active){
       const away=Math.atan2(actor.y-focus.y,actor.x-focus.x);
@@ -26309,7 +26242,7 @@ function avoidLiveGrenades(actor,dt){
   // Keep an already spotted target when lowering the sights shrinks the view.
   // Walls, intervening bodies and the visual cone still interrupt fire.
   actor.adsBlend=0;
-  plan.hipFire=!!engaged&&!flashAimBlocked(actor)&&simulationEnemyCanSeePlayer(actor,target,plan.trackingRange);
+  plan.hipFire=!!engaged&&!flashAimBlocked(actor)&&simulationEnemyCanSeePlayer(actor,target);
   if(!plan.hipFire){actor.aiBurstRemaining=0;actor.burstShots=0;}
   actor.sprintBlend=(actor.sprintBlend||0)+((moving?1:0)-(actor.sprintBlend||0))*Math.min(1,dt*12);
   let moved=0;
@@ -32248,7 +32181,7 @@ function paintTeamCover(ctx){
  ctx.restore();
 }
 function teamPlayerSightReach(){
-  return simulationEnemySightReach(0,{weaponId:currentWeaponDef().id},1);
+  return forwardStraightSightReach(0);
 }
 function teamPlayerCanSee(actor){
   if(player.hp<=0||!actor||actor.hp<=0)return false;
