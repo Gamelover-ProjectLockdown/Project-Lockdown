@@ -24931,6 +24931,13 @@ function updateSimulationEnemyReload(enemy,dt){
   return true;
 }
 
+function simulationShotClear(enemy,angle,distance){
+  // Preview the same solid hit as a moving round, without damaging panes during aim.
+  const reach=inWinterWorld()
+    ?winterImpactTrace(enemy.x,enemy.y,Math.cos(angle),Math.sin(angle),distance,false).distance
+    :castObstacleRay(enemy.x,enemy.y,angle,distance,true);
+  return reach>=distance-PLAYER_RADIUS;
+}
 function fireSimulationEnemyPistol(enemy){
   const state=enemy.pistolState;
   if(teamSandbox.active&&(!enemy.combatTarget||enemy.combatTarget.battleTeam===enemy.battleTeam))return false;
@@ -26643,7 +26650,7 @@ function updateSimulationEnemies(frameDt){
     if(enemy.weaponState)maintainCompanionWeapon(enemy,!seesPlayer&&(enemy.visualMemory||0)<=0&&(enemy.heardTimer||0)<=0);
     if(enemy.equipmentTransition)continue;
     if(enemy.armed&&seesPlayer&&!shouldEnemyHoldFire(opponent,enemy)&&(enemy.reactionTimer||0)<=0&&!enemy.pistolState?.reloading&&!enemy.pistolMeleeAttack&&sprintAimReady&&aimReady&&
-      enemy.fireTimer<=0&&castObstacleRay(enemy.x,enemy.y,targetAngle,distance,true)>=distance-PLAYER_RADIUS){
+      enemy.fireTimer<=0&&simulationShotClear(enemy,targetAngle,distance)){
       const fired=fireSimulationEnemyPistol(enemy);
       if(fired)enemy.fireTimer=scheduleSimulationEnemyNextShot(enemy,distance,enemyWeaponDef);
       else if(!companionLoaded(enemy)){
@@ -26656,6 +26663,10 @@ function updateSimulationEnemies(frameDt){
     }
   }
   simulationBodyGridActive=false;
+  if(inWinterWorld()&&!gamePaused&&(!teamSandbox.active||!teamSandbox.editing)){
+    recordWinterSteps(player);
+    for(const actor of activeEnemies)recordWinterSteps(actor);
+  }
 }
 
 function drawSimulationWeaponFrame(enemy,state){
@@ -28422,18 +28433,44 @@ function drawDoorSplinters(c,len,width,age){
   c.rotate(i*spread);c.fillStyle=i%2?'#b48150':'#70482e';c.fillRect(-8,-2,9+i%11,3);c.restore();
  }
 }
+let winterStride=new WeakMap();
+const WINTER_TRACK_LIMIT=8192;
+function recordWinterSteps(actor){
+ const {x,y}=actor;
+ if(!(actor.hp>0)||actor.dead||actor.airborne||!Number.isFinite(x+y)){
+  winterStride.delete(actor);return;
+ }
+ const last=winterStride.get(actor);
+ if(!last){winterStride.set(actor,{x,y,side:4});return;}
+ const dx=x-last.x,dy=y-last.y,dist2=dx*dx+dy*dy;
+ if(dist2<17*17)return;
+ // A new spawn or a map reposition should not paint a trail across the map.
+ if(dist2>128*128){last.x=x;last.y=y;return;}
+ const dist=Math.sqrt(dist2),ux=dx/dist,uy=dy/dist,angle=Math.atan2(dy,dx);
+ for(let left=dist;left>=17;left-=17){
+  last.x+=ux*17;last.y+=uy*17;
+  const side=last.side;last.side=-side;
+  const px=last.x-uy*side,py=last.y+ux*side;
+  if(whiteoutRooms.some(r=>px>=r.x&&px<r.x+r.w&&py>=r.y&&py<r.y+r.h))continue;
+  if(winterTracks.length>=WINTER_TRACK_LIMIT)winterTracks.splice(0,512);
+  winterTracks.push({x:px,y:py,t:labElapsed,a:angle});
+ }
+}
 function drawWinterDetails(){
- const last=winterTracks.at(-1);
- if(!gamePaused&&(!last||Math.hypot(last.x-player.x,last.y-player.y)>17)&&
-    !whiteoutRooms.some(r=>player.x>r.x&&player.x<r.x+r.w&&player.y>r.y&&player.y<r.y+r.h)){
-  winterTracks.push({x:player.x,y:player.y,t:labElapsed,a:last?Math.atan2(player.y-last.y,player.x-last.x):player.bodyAngle,side:last?-last.side:4});
-  if(winterTracks.length>90)winterTracks.shift();
+ // Tracks are chronological. Skip expired prints and culled areas before transforming.
+ ctx.save();ctx.fillStyle='#48667d';
+ const distant=teamSandbox.active&&teamSandbox.zoom<.3;
+ for(let i=winterTracks.length-1;i>=0;i--){
+  const f=winterTracks[i],age=labElapsed-f.t;
+  if(age>=12)break;
+  const x=f.x-camera.x,y=f.y-camera.y;
+  if(x< -8||y< -8||x>W+8||y>H+8)continue;
+  ctx.globalAlpha=.44*(1-age/12);
+  if(distant){ctx.fillRect(x-4,y-2,9,5);continue;}
+  ctx.save();ctx.translate(x,y);ctx.rotate(f.a);
+  ctx.fillRect(-5,-2,7,4);ctx.fillRect(3,-2,3,4);ctx.restore();
  }
- for(const f of winterTracks){
-  if(labElapsed-f.t>=12)continue;
-  ctx.save();ctx.translate(f.x-camera.x,f.y-camera.y);ctx.rotate(f.a);
-  ctx.globalAlpha=.44*(1-(labElapsed-f.t)/12);ctx.fillStyle='#48667d';ctx.fillRect(-5,f.side,7,4);ctx.fillRect(3,f.side,3,4);ctx.restore();
- }
+ ctx.restore();
  for(const d of winterDoors){
   const x=d.x-camera.x,y=d.y-camera.y;
   if(x<-250||x>W+100||y<-250||y>H+100)continue;
@@ -28911,7 +28948,7 @@ function setupWhiteout(geometryOnly=false){
  WORLD_W=WORLD_H=8192;
  winterOil.length=0;
  winterNextCrackle=0;
- labPopulation=0;winterScenery.length=winterDoors.length=winterTracks.length=0;
+ labPopulation=0;winterScenery.length=winterDoors.length=winterTracks.length=0;winterStride=new WeakMap();
  winterStages.length=0;stageApproach=null;stageHold=0;
  indexWinterForest();
  for(const items of [armoryPrimaryPickups,armorySidearmPickups,armoryMeleePickups,consumableItems])items.length=0;
