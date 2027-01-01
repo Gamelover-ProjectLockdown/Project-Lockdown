@@ -1630,8 +1630,16 @@ function emitBulletImpactNoise(x,y,angle,ammoId,source=null){
   }
   emitSoundEvent(sx,sy,radius,'bulletImpact',source);
 }
-function spawnBulletWallImpact(x,y,angle,damage,ammoId='standard',source=null){
+function spawnBulletWallImpact(x,y,angle,damage,ammoId='standard',source=null,solidProp=false){
   emitBulletImpactNoise(x,y,angle,ammoId,source);
+  if(!solidProp)spawnImpactFragments(x,y,angle,ammoId);
+  const now=gunAudioContext?gunAudioContext.currentTime:0;
+  if(now-lastWallImpactSound>.045){
+    lastWallImpactSound=now;
+    playObstacleHitSound(x,y,ammoId);
+  }
+}
+function spawnImpactFragments(x,y,angle,ammoId){
   const fragments=[];
   // Use the struck face normal: grazing shots must not spray their fragments into the wall.
   let outward=angle+Math.PI;
@@ -1671,11 +1679,6 @@ function spawnBulletWallImpact(x,y,angle,damage,ammoId='standard',source=null){
   }
   if(!embedded)bulletImpacts.push({x:x+nx*2,y:y+ny*2,life:.30,maxLife:.30,fragments});
   if(bulletImpacts.length>180)bakeBulletImpact(bulletImpacts.shift());
-  const now=gunAudioContext?gunAudioContext.currentTime:0;
-  if(now-lastWallImpactSound>.045){
-    lastWallImpactSound=now;
-    playObstacleHitSound(x,y,ammoId);
-  }
 }
 const airborneBloodSprays=[];
 const bloodParticles=[];
@@ -5557,7 +5560,7 @@ function applyStoppingImpact(actor,projectile){
   // per-hit blunt impact and accumulated shock, including charged plasma.
 }
 function projectileObjectDamage(ammo){
-  return ammo.damage*((ammo.id==='shot'||ammo.id==='buckshot'||ammo.id==='slug')?2:1);
+  return ['shot','buckshot','slug'].includes(ammo.id)?ammo.damage:ammo.damage*.5;
 }
 function fireProjectile(muzzleX,muzzleY,angle,ammo,range,owner='player',sourceRef=null,intent=null){
   // 발사 순간 판정을 끝내지 않고 실제 월드 좌표를 가진 탄환을 생성한다.
@@ -5570,6 +5573,7 @@ function fireProjectile(muzzleX,muzzleY,angle,ammo,range,owner='player',sourceRe
     weaponId:intent?.weaponId||sourceRef?.weaponState?.weaponId||sourceRef?.pistolState?.weaponId||(owner==='player'?currentWeaponDef().id:null),
     stoppingPower:(ammo.stoppingPower||0)+(intent?.bonus||0)*(isRifleAPAmmo(ammo.id)?.5:1),
     woodTarget:owner==='player'&&inWinterWorld()?aimedWinterWood():null,
+    pelletGroup:intent?.pellets>1?intent:null,
     reflectedBySword:false
   });
   projectile.systemPayload=SystemCombat.payload(ammo.id,intent?.weaponId||sourceRef?.weaponState?.weaponId||sourceRef?.pistolState?.weaponId||'pistol',intent?.pellets||1);
@@ -5580,6 +5584,7 @@ function fireProjectile(muzzleX,muzzleY,angle,ammo,range,owner='player',sourceRe
 
 function recycleProjectile(projectile){
   if(!projectile)return;
+  projectile.pelletGroup=null;projectile.woodTarget=null;
   projectile.sourceRef=null;
   projectile.headTarget=null;projectile.headshot=false;
   if(projectilePool.length<360)projectilePool.push(projectile);
@@ -5785,8 +5790,16 @@ function updateProjectiles(dt){
     const solidDistance=trace?trace.distance:castObstacleRay(projectile.x,projectile.y,projectile.angle,step+.01,true);
     const wood=projectile.woodTarget;
     const obstacleDistance=wood?.hp>0?rayRectDistance(projectile.x,projectile.y,ux,uy,wood,solidDistance):solidDistance;
-    const wallHit=obstacleDistance<=step+.00001;
-    let distance=wallHit?Math.min(step,obstacleDistance):step;
+    // A destroyed surface still stops intersecting pellets from this shot only.
+    const group=projectile.pelletGroup;
+    let stop=obstacleDistance;
+    if(group?.removedSurfaces)for(const p of group.removedSurfaces){
+      stop=p.r?rayCircleDistance(projectile.x,projectile.y,ux,uy,p.x,p.y,p.r,stop)
+              :rayRectDistance(projectile.x,projectile.y,ux,uy,p,stop);
+    }
+    const blockedByDebris=stop<obstacleDistance;
+    const wallHit=stop<=step+.00001;
+    let distance=wallHit?Math.min(step,stop):step;
     let target=null;
     let transmitterTarget=null;
     let swordDeflection=false;
@@ -5913,12 +5926,16 @@ function updateProjectiles(dt){
     if(winter&&ammo.id==='tracer'&&winterOil.length)
       checkWinterOil(previousX,previousY,projectile.x,projectile.y);
     if(trace?.panes)for(const [pane,at] of trace.panes)if(at<=distance)damageWinterSurface(pane,1);
-    if(wallHit&&!target&&!transmitterTarget&&!swordDeflection&&trace){
-      if(obstacleDistance<solidDistance){
-        if(wood.oilDrum&&!wood.leaked)spillWinterOil(wood);
-        damageWinterWood(wood,projectileObjectDamage(ammo)*.25);
+    let solidProp=blockedByDebris;
+    if(wallHit&&!blockedByDebris&&!target&&!transmitterTarget&&!swordDeflection&&trace){
+      const surface=obstacleDistance<solidDistance?wood.wall:trace.wall;
+      const prop=surface?.winterProp,door=surface?.winterDoor;
+      solidProp=!!prop||!!(door&&!door.metal);
+      if(prop?.oilDrum&&!prop.leaked)spillWinterOil(prop);
+      const parts=door?.parts;
+      if(damageWinterSurface(surface,projectileObjectDamage(ammo))&&group){
+        (group.removedSurfaces??=[]).push(...(parts||[surface]));
       }
-      else damageWinterSurface(trace.wall,projectileObjectDamage(ammo)*(trace.wall?.winterProp?.kind==='fence' ? .25 : 1));
     }
     emitBulletAirWake(previousX,previousY,projectile.x,projectile.y,ammo);
 
@@ -5949,7 +5966,7 @@ function updateProjectiles(dt){
       }else if(target){
         // Spawn wound spray after damage resolution, not on an armor-only impact.
       }else if(hitSomething){
-        spawnBulletWallImpact(projectile.x,projectile.y,projectile.angle,ammo.damage,ammo.id,projectile.sourceRef||(projectile.owner==='player'?player:null));
+        spawnBulletWallImpact(projectile.x,projectile.y,projectile.angle,ammo.damage,ammo.id,projectile.sourceRef||(projectile.owner==='player'?player:null),solidProp);
       }
 
       if(swordDeflection){
@@ -5958,6 +5975,7 @@ function updateProjectiles(dt){
         // 적군 탄환은 송신기를 파괴하지 않게 하고, 플레이어/조력자 사격만 임무 오브젝트에 피해.
         if(projectile.owner==='player'||projectile.owner==='ally'){
           damageTransmitter(transmitterTarget,projectileObjectDamage(ammo));
+          if(group&&transmitterTarget.dead)(group.removedSurfaces??=[]).push({x:transmitterTarget.x,y:transmitterTarget.y,r:transmitterTarget.r||22});
         }
       }else if(target){
         const result=systemBulletHit(target,projectile,projectile.x,projectile.y);
@@ -28547,6 +28565,25 @@ function recordWinterSteps(actor){
   winterTracks.push({x:px,y:py,t:labElapsed,a:angle});
  }
 }
+// Draw in local space so cracks follow an opening door and never jitter.
+function drawWinterCracks(c,w,h,loss,seed){
+ if(!(loss>0))return;
+ c.save();
+ if(h>w){c.translate(w,0);c.rotate(Math.PI/2);[w,h]=[h,w];}
+ c.beginPath();c.rect(1,1,w-2,h-2);c.clip();
+ const count=Math.ceil(loss*4),size=Math.min(w*.28,12+loss*18);
+ c.beginPath();
+ for(let i=0;i<count;i++){
+  const x=w*(.18+.64*((seed+i*47)%101)/101),y=h*(.28+.44*((seed+i*31)%73)/73);
+  const dy=Math.min(7,h*.28)*(i%2?-1:1);
+  c.moveTo(x-size,y+dy);c.lineTo(x-size*.4,y-dy*.25);c.lineTo(x,y);
+  c.lineTo(x+size*.27,y-dy*.82);c.lineTo(x+size*.65,y-dy*.52);c.lineTo(x+size,y-dy*1.4);
+  c.moveTo(x,y);c.lineTo(x+size*.1,y+dy*.8);c.lineTo(x+size*.55,y+dy*1.6);
+ }
+ c.strokeStyle='#f2ca897a';c.lineWidth=2.5+loss;c.stroke();
+ c.strokeStyle='#211815e6';c.lineWidth=1+loss;c.stroke();
+ c.restore();
+}
 function drawWinterDetails(){
  // Tracks are chronological. Skip expired prints and culled areas before transforming.
  ctx.save();ctx.fillStyle='#48667d';
@@ -28591,6 +28628,7 @@ function drawWinterDetails(){
    for(let i=2;i<len-3;i+=10){
     ctx.fillStyle=d.metal?'#798992':i%3?'#ac7041':'#995930';ctx.fillRect(i,2,9,width-4);
    }
+   if(!d.metal)drawWinterCracks(ctx,len,width,1-d.hp/150,d.x+d.y);
    ctx.fillStyle='#302728';ctx.fillRect(5,1,5,width-2);ctx.fillStyle='#ffdb87';ctx.fillRect(len-14,4,7,5);
   }
   ctx.restore();
@@ -29738,12 +29776,9 @@ function drawWinterBreakables(viewWidth=W,viewHeight=H){
   if(hp>0){
    paintWinterProp(ctx,p);
    if(hp<WINTER_FURNITURE_HP&&kind!=='glass'){
-    ctx.save();ctx.translate(x+w*.5,y+h*.5);
-    if(labElapsed-p.hitAt<.09){ctx.fillStyle='#ffe3aa42';ctx.fillRect(-w/2,-h/2,w,h);}
-    for(let i=0;i<Math.ceil((WINTER_FURNITURE_HP-hp)/75);i++){
-     ctx.save();ctx.translate(Math.cos(i*4)*w*.22,Math.sin(i*4)*h*.19);ctx.rotate(.45+i*1.4);
-     ctx.fillStyle='#412c23';ctx.fillRect(-5,-1,10,2);ctx.fillStyle='#d0a16a';ctx.fillRect(-3,1,6,1);ctx.restore();
-    }
+    ctx.save();ctx.translate(x,y);
+    if(labElapsed-p.hitAt<.09){ctx.fillStyle='#ffe3aa42';ctx.fillRect(0,0,w,h);}
+    drawWinterCracks(ctx,w,h,1-hp/WINTER_FURNITURE_HP,x+y);
     ctx.restore();
    }
    continue;
