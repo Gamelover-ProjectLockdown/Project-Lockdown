@@ -31535,7 +31535,7 @@ for(const [id,label] of [['field','기본 전장'],['test','시스템 테스트�
 }
 const teamRoofHint=document.createElement('small');
 teamRoofHint.style.cssText='grid-column:1/-1;line-height:1.5;color:#d6c691';
-teamRoofHint.textContent='지붕 클릭 후 실내 배치 · Alt+클릭으로 닫기';
+teamRoofHint.textContent='휠 클릭으로 지붕 전환 · 좌클릭 배치 · 우클릭 삭제';
 teamMapPanel.append(teamRoofHint);sandboxEditor.append(teamMapPanel);
 for(const element of [teamFieldHint,sandboxTools,teamFields,teamActions])sandboxEditor.appendChild(element);
 teamFields.style.gridTemplateColumns='1fr';
@@ -31631,8 +31631,8 @@ battleBar.style.fontSize='13px';
 canvas.addEventListener('pointerdown',event=>{
   if(!teamSandbox.active||(!teamSandbox.editing&&player.battleTeam&&player.hp>0))return;
   event.preventDefault();event.stopImmediatePropagation();const p=sandboxPointerWorld(event);
-  if(event.button===0&&handleTeamRoof(p,event.altKey))return;
-  if(!teamSandbox.editing)return;
+  if(event.button===1){handleTeamRoof(p);return;}
+  if(!teamSandbox.editing||(event.button!==0&&event.button!==2))return;
   if(event.button===0&&event.ctrlKey&&teamSandbox.tool==='unit'){
     teamFormToControl();
     fieldPaint={pointerId:event.pointerId,last:p,team:placingTeam,
@@ -31745,14 +31745,12 @@ function loadTeamTerrain(){
  teamRoofHint.hidden=id!=='whiteout';
  rebuildCombatSpatialHash();
 }
-function handleTeamRoof(p,alt){
+function handleTeamRoof(p){
  const t=teamSandbox;
  if(t.mapId!=='whiteout')return false;
  const r=whiteoutRooms.find(r=>p.x>=r.x&&p.y>=r.y&&p.x<r.x+r.w&&p.y<r.y+r.h);
  if(!r)return false;
- if(!t.openRoofs.has(r.name))t.openRoofs.add(r.name);
- else if(!t.editing||alt)t.openRoofs.delete(r.name);
- else return false;
+ if(!t.openRoofs.delete(r.name))t.openRoofs.add(r.name);
  return true;
 }
 function installTeamFieldGeometry(){
