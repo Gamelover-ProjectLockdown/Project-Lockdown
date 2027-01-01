@@ -5556,6 +5556,9 @@ function applyStoppingImpact(actor,projectile){
   // Compatibility hook: reactions now come exclusively from SystemCombat's
   // per-hit blunt impact and accumulated shock, including charged plasma.
 }
+function projectileObjectDamage(ammo){
+  return ammo.damage*((ammo.id==='shot'||ammo.id==='buckshot')?2:1);
+}
 function fireProjectile(muzzleX,muzzleY,angle,ammo,range,owner='player',sourceRef=null,intent=null){
   // 발사 순간 판정을 끝내지 않고 실제 월드 좌표를 가진 탄환을 생성한다.
   const projectile=projectilePool.pop()||{};
@@ -5913,9 +5916,9 @@ function updateProjectiles(dt){
     if(wallHit&&!target&&!transmitterTarget&&!swordDeflection&&trace){
       if(obstacleDistance<solidDistance){
         if(wood.oilDrum&&!wood.leaked)spillWinterOil(wood);
-        damageWinterWood(wood,ammo.damage*.25);
+        damageWinterWood(wood,projectileObjectDamage(ammo)*.25);
       }
-      else damageWinterSurface(trace.wall,trace.wall?.winterProp?.kind==='fence'?ammo.damage*.25:ammo.damage);
+      else damageWinterSurface(trace.wall,projectileObjectDamage(ammo)*(trace.wall?.winterProp?.kind==='fence' ? .25 : 1));
     }
     emitBulletAirWake(previousX,previousY,projectile.x,projectile.y,ammo);
 
@@ -5954,7 +5957,7 @@ function updateProjectiles(dt){
       }else if(transmitterTarget){
         // 적군 탄환은 송신기를 파괴하지 않게 하고, 플레이어/조력자 사격만 임무 오브젝트에 피해.
         if(projectile.owner==='player'||projectile.owner==='ally'){
-          damageTransmitter(transmitterTarget,ammo.damage);
+          damageTransmitter(transmitterTarget,projectileObjectDamage(ammo));
         }
       }else if(target){
         const result=systemBulletHit(target,projectile,projectile.x,projectile.y);
@@ -23457,6 +23460,7 @@ function testRoomCircleWall(x,y,r,aboveLowObstacles,route=false){
 }
 
 function resolveTestRoomCircleMove(body,targetX,targetY,r){
+  if(inWinterWorld()&&(body.simulationEnemy||body.customCompanion||body===player))r=WINTER_BODY_RADIUS;
   let x=targetX,y=targetY;
   if(circleTouchesTestRoomWall(x,body.y,r))x=body.x;
   if(circleTouchesTestRoomWall(x,y,r))y=body.y;
@@ -24418,7 +24422,7 @@ function moveMeleeSandboxPlayer(dx,dy){
     if(stageBlocksMove(nextX,player.y))nextX=player.x;
     if(stageBlocksMove(nextX,nextY))nextY=player.y;
   }
-  const roomResolved=resolveTestRoomCircleMove(player,nextX,nextY,Math.min(r,10.5));
+  const roomResolved=resolveTestRoomCircleMove(player,nextX,nextY,Math.min(r,WINTER_BODY_RADIUS));
   player.x=clamp(roomResolved.x,r,WORLD_W-r);
   player.y=clamp(roomResolved.y,r,WORLD_H-r);
 }
@@ -28700,20 +28704,34 @@ function winterPanelRay(p,x,y,u,v,limit){
  const dx=x-p.cx,dy=y-p.cy;
  return rayRectDistance(dx*p.ux+dy*p.uy,dy*p.ux-dx*p.uy,u*p.ux+v*p.uy,v*p.ux-u*p.uy,p,limit);
 }
-function winterReachablePoint(x,y,ignore,throughGlass=false){
- const dx=x-player.x,dy=y-player.y,len=Math.hypot(dx,dy);
+function winterReachablePoint(x,y,ignore,throughGlass=false,actor=player){
+ const dx=x-actor.x,dy=y-actor.y,len=Math.hypot(dx,dy);
  if(len<.001)return true;
  const ux=dx/len,uy=dy/len;
- return !winterNearbyWalls(player.x,player.y,x,y).some(w=>!w.lowObstacle&&(!ignore||w.winterDoor!==ignore)&&
-   w.winterProp!==ignore&&!(throughGlass&&w.winterProp?.kind==='glass')&&rayRectDistance(player.x,player.y,ux,uy,w,len)<len-.01);
+ return !winterNearbyWalls(actor.x,actor.y,x,y).some(w=>!w.lowObstacle&&(!ignore||w.winterDoor!==ignore)&&
+   w.winterProp!==ignore&&!(throughGlass&&w.winterProp?.kind==='glass')&&rayRectDistance(actor.x,actor.y,ux,uy,w,len)<len-.01);
+}
+function winterDoorReach(d){return d.metal?d.w/2+24:88;}
+function canReachWinterDoor(actor,d,aim=null){
+ if(!d||d.broken||!d.parts.length||actor.hp<=0)return false;
+ const p=d.metal?d.parts[0]:winterPanel(d);
+ let x,y;
+ if(d.metal){
+  x=clamp(actor.x,p.x,p.x+p.w);y=clamp(actor.y,p.y,p.y+p.h);
+ }else{
+  const dx=actor.x-p.cx,dy=actor.y-p.cy;
+  const u=clamp(dx*p.ux+dy*p.uy,0,p.w),v=clamp(dy*p.ux-dx*p.uy,p.y,p.y+p.h);
+  x=p.cx+u*p.ux-v*p.uy;y=p.cy+u*p.uy+v*p.ux;
+ }
+ if(Math.hypot(actor.x-x,actor.y-y)>winterDoorReach(d)+1e-7)return false;
+ return winterReachablePoint(aim?.x??x,aim?.y??y,d,false,actor);
 }
 function nearbyWinterDoor(){
  const {x,y}=screenToWorld(mouse.x,mouse.y);
  for(const d of winterDoors){
   if(d.broken||!d.parts.some(p=>winterDoorDistance(p,x,y)<.001))continue;
   if(!d.metal&&winterPanelRay(winterPanel(d),x,y,0,0,1)>0)continue;
-  const reach=d.metal?d.w/2+24:88;
-  if(d.parts.some(p=>winterDoorDistance(p,player.x,player.y)<=reach)&&winterReachablePoint(x,y,d))return d;
+  if(canReachWinterDoor(player,d,{x,y}))return d;
  }
  return null;
 }
@@ -28796,14 +28814,15 @@ function waitForWinterDoor(actor,dx,dy){
   const horizontal=d.w>d.h;
   const offset=horizontal?d.y+d.h/2-actor.y:d.x+d.w/2-actor.x;
   const speed=horizontal?uy:ux;
-  if(Math.abs(offset)>56||offset*speed<=0)continue;
+  const approach=winterDoorReach(d)+Math.min(d.w,d.h)/2;
+  if(Math.abs(offset)>approach||offset*speed<=0)continue;
   const travel=offset/speed;
-  if(travel>64)continue;
+  if(travel>approach)continue;
   const across=horizontal?actor.x+ux*travel-d.x:actor.y+uy*travel-d.y;
   if(across<0||across>Math.max(d.w,d.h))continue;
   if(!d.open){
    if(simulationRouteBlocked(actor.x,actor.y,actor.x+ux*travel,actor.y+uy*travel,2))continue;
-   changeWinterDoor(d,actor);
+   if(!changeWinterDoor(d,actor))continue;
   }
   if(Math.abs(offset)<24+length)return true;
  }
@@ -28819,14 +28838,15 @@ function winterPassageBusy(d){
   return x*p.ux+y*p.uy>=-14&&(y*p.ux-x*p.uy)*d.sign>=-14&&
     x*x+y*y<(p.w+15)**2;
  };
- return near(player)||simulationEnemies.some(near)||squadAllies.some(near);
+ return ((!teamSandbox.active||player.battleTeam)&&near(player))||simulationEnemies.some(near)||squadAllies.some(near);
 }
 function changeWinterDoor(d,actor=player){
- if(!d||d.broken)return false;
+ if(!d||d.broken||(actor!==player&&!canReachWinterDoor(actor,d)))return false;
  if(!d.progress)d.sign=(d.w>d.h?(actor.y>d.y+d.h/2?-1:1):(actor.x>d.x+d.w/2?1:-1))*(d.endHinge?-1:1);
  d.open=!d.open;
- d.aiClosing=false;
- d.autoClose=(d.open&&actor!==player) ? .65 : 0;
+ d.aiOpener=d.open&&actor!==player?actor:null;
+ if(d.aiOpener)d.entrySide=Math.sign(d.w>d.h?actor.y-d.y-d.h/2:actor.x-d.x-d.w/2);
+ d.closeDelay=.65;
  playWinterSound(d.metal?'metal':'wood',.24);
  return true;
 }
@@ -28851,10 +28871,14 @@ function replaceWinterParts(d,parts){
  // Route queries ignore movable leaves, so the static path cache remains valid.
 }
 // Resolve a small swing step without forcing the player through the jamb or furniture.
+const WINTER_BODY_RADIUS=10.5;
 function clearWinterSwing(d,parts){
- // Use the same contact radius as moveMeleeSandboxPlayer, including at the hinge.
- const r=Math.min(player.r||PLAYER_RADIUS,10.5);
- let x=player.x,y=player.y;
+ // Commit displacements only when every actor can clear this step.
+ const moves=[];
+ function clearActor(actor){
+ if(actor.hp<=0||actor.airborne||winterDoorDistance(d,actor.x,actor.y)>Math.max(d.w,d.h)+24)return true;
+ const r=WINTER_BODY_RADIUS;
+ let x=actor.x,y=actor.y;
  for(let pass=0;pass<4;pass++){
   let depth=0,nx=0,ny=0;
   for(const p of parts){
@@ -28863,24 +28887,33 @@ function clearWinterSwing(d,parts){
    if(r-dist>depth){depth=r-dist;nx=dx/dist;ny=dy/dist;}
   }
   if(!depth){
-   if(x===player.x&&y===player.y)return true;
+   if(x===actor.x&&y===actor.y)return true;
    if(walls.some(w=>w.winterDoor!==d&&circleRectOverlap(x,y,r,w)))return false;
-   player.x=x;player.y=y;return true;
+   moves.push({actor,x,y});return true;
   }
   if(d.metal)return false;
   x+=nx*(depth+.02);y+=ny*(depth+.02);
  }
  return false;
+ }
+ if(((!teamSandbox.active||player.battleTeam)&&!clearActor(player))||!simulationEnemies.every(clearActor)||!squadAllies.every(clearActor))return false;
+ for(const {actor,x,y} of moves){
+  actor.x=x;actor.y=y;
+  if(actor!==player&&simulationBodyGridActive)indexSimulationBody(actor);
+ }
+ return true;
 }
 function updateWinterDoors(dt){
  for(const d of winterDoors){
   if(d.broken)continue;
-  if(d.open&&d.autoClose>0&&d.progress===1){
-   if(winterPassageBusy(d))d.autoClose=.65;
-   else if((d.autoClose-=dt)<=0){changeWinterDoor(d);d.aiClosing=true;}
-  }else if(d.aiClosing){
-   if(!d.progress)d.aiClosing=false;
-   else if(winterPassageBusy(d)){d.open=true;d.aiClosing=false;d.autoClose=.65;}
+  if(d.aiOpener&&d.open&&d.progress===1){
+   const actor=d.aiOpener;
+   d.closeDelay=Math.max(0,d.closeDelay-dt);
+   if(actor.hp<=0||actor.airborne||(!simulationEnemies.includes(actor)&&!squadAllies.includes(actor))||
+      !d.parts.some(p=>winterDoorDistance(p,actor.x,actor.y)<=winterDoorReach(d)))d.aiOpener=null;
+   else if(!d.closeDelay&&d.entrySide*(d.w>d.h?actor.y-d.y-d.h/2:actor.x-d.x-d.w/2)<0&&!winterPassageBusy(d)){
+    if(!changeWinterDoor(d,actor))d.aiOpener=null;
+   }
   }
   if(d.progress===Number(d.open))continue;
   const steps=Math.max(1,Math.ceil(dt*120));
@@ -28910,7 +28943,7 @@ function winterChargeContact(dx,dy){
  const s=shoulderCharge;
  if(!s.bladeRush&&!s.fistRush&&!s.furnitureHit){
   const nx=player.x+dx,ny=player.y+dy;
-  const wall=testRoomCircleWall(nx,ny,Math.min(r,10.5),false);
+  const wall=testRoomCircleWall(nx,ny,Math.min(r,WINTER_BODY_RADIUS),false);
   const prop=wall?.winterProp;
   if(prop?.hp>0&&wall.furniture&&winterDoorDistance(wall,nx,ny)<winterDoorDistance(wall,player.x,player.y)){
    s.furnitureHit=prop;
