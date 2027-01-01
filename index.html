@@ -17833,9 +17833,11 @@ function clearCompanionCombatMemory(ally){
   }
   if(ally.aiMeleeRush)ally.aiMeleeRush.active=false;
 }
+function usesMeleeMovement(actor){
+  return !actor.armed||actor.meleeEquipped||!!actor.equipmentTransition?.melee;
+}
 function combatMovementGate(actor,distance,sees){
-  // Melee actors must close to striking range, including the firearm hold band.
-  if(actor.meleeEquipped||actor.equipmentTransition?.melee)return true;
+  if(usesMeleeMovement(actor))return true;
   if(!sees){actor.combatHoldUntil=0;return true;}
   const id=actor.enemyKind||actor.enemyType?.id;
   const defensive=id==='researcher'||id==='guard'||id==='soldier';
@@ -17981,11 +17983,10 @@ function updateCustomCompanions(dt){
           if(!route.waiting)moveSimulationEnemyWithRecovery(ally,route.x*speed*dt,route.y*speed*dt,dt);
         }else if(sees){
           const meleeReach=ally.loadout.melee==='none'?24:29;
-          const desiredRadial=ally.tacticalRetreat||
+          const desiredRadial=usesMeleeMovement(ally)?(distance>meleeReach?1:0):ally.tacticalRetreat||
             ally.disengaging||
             (ally.weaponState?.weaponId==='grenadeLauncher'&&distance<170)
               ?-1
-              :ally.meleeEquipped?(distance>meleeReach?1:0)
               :distance<108?-.35:!['researcher','guard','soldier'].includes(ally.enemyKind)&&distance>220?.35:0;
           const radial=allowCombatMove?desiredRadial:0;
           const lateral=ally.meleeEquipped&&allowCombatMove?(ally.ammoExhausted?0:(ally.lateralIntent||0)*.38):0;
@@ -18000,7 +18001,7 @@ function updateCustomCompanions(dt){
       }
     }
     const spacingSpeed=ally.meleeEquipped&&sees&&distance<60?5:32;
-    if((ally.disabledUntil||0)<=lightingTime&&(!sees||ally.meleeEquipped))moveSandboxDummy(ally,(ally.spacingX||0)*spacingSpeed*dt,(ally.spacingY||0)*spacingSpeed*dt);
+    if((ally.disabledUntil||0)<=lightingTime&&!sees)moveSandboxDummy(ally,(ally.spacingX||0)*spacingSpeed*dt,(ally.spacingY||0)*spacingSpeed*dt);
     ally.aimAngle=ally.weaponAngle;ally.angle=ally.bodyAngle;
     const moved=Math.hypot(ally.x-beforeX,ally.y-beforeY);
     noteCombatReposition(ally,moved);
@@ -25441,7 +25442,7 @@ function findSimulationPath(startX,startY,goalX,goalY){
   const start=nearestSimulationNavCell(startX,startY);
   const goal=nearestSimulationNavCell(goalX,goalY);
   const startKey=simulationNavKey(start.x,start.y),goalKey=simulationNavKey(goal.x,goal.y);
-  if(startKey===goalKey)return[{x:goalX,y:goalY}];
+  if(startKey===goalKey&&!simulationRouteBlocked(startX,startY,goalX,goalY))return[{x:goalX,y:goalY}];
   const heap=[];
   const nodes=new Map(),closed=new Set();
   const heuristic=(x,y)=>Math.hypot(goal.x-x,goal.y-y);
@@ -25449,15 +25450,16 @@ function findSimulationPath(startX,startY,goalX,goalY){
   nodes.set(startKey,first);simulationNavHeapPush(heap,first);
   const directions=[[-1,0,1],[1,0,1],[0,-1,1],[0,1,1],[-1,-1,1.414],[1,-1,1.414],[-1,1,1.414],[1,1,1.414]];
   let found=null,expanded=0;
-  while(heap.length&&expanded++<2600){
+  while(heap.length&&expanded<2600){
     const current=simulationNavHeapPop(heap);
     if(closed.has(current.key))continue;
+    expanded++;
     if(current.key===goalKey){found=current;break;}
     closed.add(current.key);
     for(const [ox,oy,cost] of directions){
       const nx=current.x+ox,ny=current.y+oy,nkey=simulationNavKey(nx,ny);
       if(nx<0||ny<0||closed.has(nkey)||simulationNavBlocked(nx,ny))continue;
-      if(ox&&oy&&(simulationNavBlocked(current.x+ox,current.y)||simulationNavBlocked(current.x,current.y+oy)))continue;
+      // The swept body test below also checks diagonals, including thin walls.
       const edgeKey=current.key<nkey?current.key+'>'+nkey:nkey+'>'+current.key;
       let edgeBlocked=simulationNavEdgeCache.get(edgeKey);
       if(edgeBlocked===undefined){
@@ -25474,14 +25476,25 @@ function findSimulationPath(startX,startY,goalX,goalY){
   }
   if(!found)return[];
   const path=[];
-  for(let node=found;node&&node.parent;node=node.parent){
+  for(let node=found;node;node=node.parent){
     path.push({x:(node.x+.5)*SIM_NAV_CELL,y:(node.y+.5)*SIM_NAV_CELL});
   }
   path.reverse();
-  if(!simulationRouteBlocked(path.at(-1)?.x??startX,path.at(-1)?.y??startY,goalX,goalY)){
+  // The edge from the actual position to the second cell can clip a corner.
+  // Keep the start cell if needed, then skip only fully traversable segments.
+  if(!simulationRouteBlocked(path.at(-1).x,path.at(-1).y,goalX,goalY)){
     path.push({x:goalX,y:goalY});
   }
-  return path;
+  const route=[];
+  let x=startX,y=startY;
+  for(let i=0;i<path.length;){
+    let j=Math.min(i+7,path.length-1);
+    while(j>i&&simulationRouteBlocked(x,y,path[j].x,path[j].y))j--;
+    const p=path[j];
+    if(j===i&&simulationRouteBlocked(x,y,p.x,p.y,route.length?SIM_NAV_RADIUS:9))return [];
+    route.push(p);x=p.x;y=p.y;i=j+1;
+  }
+  return route;
 }
 // Routes may cross an operable doorway. Physical collisions and sight still use the leaf.
 function simulationRouteBlocked(x1,y1,x2,y2,radius=SIM_NAV_RADIUS){
@@ -25534,39 +25547,52 @@ function simulationNavigationDirection(enemy,goalX,goalY,dt){
   const directDistance=Math.hypot(directDX,directDY);
   enemy.pathTimer=Math.max(0,(enemy.pathTimer||0)-dt);
   if(!simulationRouteBlocked(enemy.x,enemy.y,goalX,goalY)){
-    enemy.navPath=[];enemy.navIndex=0;
+    enemy.navPath=[];enemy.navIndex=0;enemy.pathTimer=0;enemy.navWait=0;
     return directDistance>.001?{x:directDX/directDistance,y:directDY/directDistance,waiting:false}:{x:0,y:0,waiting:false};
   }
   const goalMoved=!Number.isFinite(enemy.navGoalX)||Math.hypot(goalX-enemy.navGoalX,goalY-enemy.navGoalY)>SIM_NAV_CELL*.75;
-  if((enemy.pathTimer<=0||(goalMoved&&enemy.pathTimer<.3))&&simulationPathBudget>0){
+  const hasPath=enemy.navIndex<(enemy.navPath?.length||0);
+  if(((!hasPath&&enemy.pathTimer<=0)||(goalMoved&&enemy.pathTimer<.3))&&simulationPathBudget>0){
     simulationPathBudget--;
-    enemy.navPath=findSimulationPath(enemy.x,enemy.y,goalX,goalY);
-    enemy.navIndex=0;enemy.navGoalX=goalX;enemy.navGoalY=goalY;
+    const path=findSimulationPath(enemy.x,enemy.y,goalX,goalY);
+    if(path.length||!hasPath){enemy.navPath=path;enemy.navIndex=0;enemy.navWait=0;}
+    enemy.navGoalX=goalX;enemy.navGoalY=goalY;
     enemy.pathTimer=.72+Math.random()*.42;
   }
   // Failed paths must wait too, instead of retrying A* every single frame.
   if(!enemy.navPath?.length)return{x:0,y:0,waiting:true};
+  // Round a corner once the next leg clears the actor's entire width.
+  if(enemy.navIndex+1<enemy.navPath.length){
+    const next=enemy.navPath[enemy.navIndex+1];
+    if(!simulationRouteBlocked(enemy.x,enemy.y,next.x,next.y))enemy.navIndex++;
+  }
   while(enemy.navIndex<enemy.navPath.length){
     const point=enemy.navPath[enemy.navIndex];
     if(Math.hypot(point.x-enemy.x,point.y-enemy.y)>18)break;
     const next=enemy.navPath[enemy.navIndex+1];
-    if(next&&simulationRouteBlocked(enemy.x,enemy.y,next.x,next.y))break;
+    if(next)break;
     enemy.navIndex++;
   }
   const point=enemy.navPath[enemy.navIndex];
-  if(!point)return{x:0,y:0,waiting:true};
+  if(!point){enemy.navPath=[];enemy.navIndex=0;enemy.pathTimer=goalMoved?0:.35;return{x:0,y:0,waiting:true};}
   const dx=point.x-enemy.x,dy=point.y-enemy.y,length=Math.hypot(dx,dy);
   let occupied=false;
-  for(const other of simulationEnemies){
-    if(other===enemy||other.hp<=0)continue;
-    if(Math.hypot(other.x-point.x,other.y-point.y)<20&&Math.hypot(other.x-point.x,other.y-point.y)<length){occupied=true;break;}
+  if(length<68){
+    const bodies=simulationBodyGridActive?nearbySimulationBodies(enemy,length+21):simulationEnemies;
+    for(const other of bodies){
+      if(other===enemy||other===enemy.combatTarget||other.hp<=0)continue;
+      const gap=Math.hypot(other.x-point.x,other.y-point.y);
+      if(gap<20&&gap<length){occupied=true;break;}
+    }
   }
   enemy.navWait=occupied?(enemy.navWait||0)+dt:0;
-  if(occupied&&enemy.navWait<.55)return{x:0,y:0,waiting:true};
+  if(occupied&&enemy.navWait<.14)return{x:0,y:0,waiting:true};
   if(length<.001)return{x:0,y:0,waiting:false};
   if(occupied){
     const side=(enemy.strafeDirection||1)*.42;
-    return{x:dx/length-dy/length*side,y:dy/length+dx/length*side,waiting:false};
+    const scale=1/(length*Math.hypot(1,side));
+    const x=(dx-dy*side)*scale,y=(dy+dx*side)*scale;
+    if(!simulationRouteBlocked(enemy.x,enemy.y,enemy.x+x*24,enemy.y+y*24))return{x,y,waiting:false};
   }
   return{x:dx/length,y:dy/length,waiting:false};
 }
@@ -25600,7 +25626,7 @@ function moveSimulationEnemyWithRecovery(enemy,dx,dy,dt){
     moved+=escaped;
     if(escaped>=requested*.3){enemy.navEscapeSide=sign;foundExit=true;break;}
   }
-  if(!foundExit&&enemy.navStuckTime>.3){
+  if(!foundExit&&enemy.navStuckTime>.3&&!usesMeleeMovement(enemy)){
     const beforeX=enemy.x,beforeY=enemy.y;
     moveSandboxDummy(enemy,-dx*1.7,-dy*1.7);
     moved+=Math.hypot(enemy.x-beforeX,enemy.y-beforeY);
@@ -25939,7 +25965,8 @@ function simulationCrowdSteering(enemy,dt){
   if(enemy.crowdTimer>0)return;
   enemy.crowdTimer=.18+(enemy._bodyOrder%7)*.017;
   let sx=0,sy=0,orderRadial=0;
-  const radius=enemy.armed?78:44;
+  const melee=usesMeleeMovement(enemy);
+  const radius=melee?44:78;
   const target=enemy.combatTarget?.hp>0?enemy.combatTarget:player;
   const remembered=enemy.visualMemory>0&&Number.isFinite(enemy.lastSeenX)&&Number.isFinite(enemy.lastSeenY);
   const heard=enemy.heardTimer>0&&Number.isFinite(enemy.heardX)&&Number.isFinite(enemy.heardY);
@@ -25954,14 +25981,14 @@ function simulationCrowdSteering(enemy,dt){
     if(d2<.001||d2>=radius*radius)continue;
     const d=Math.sqrt(d2),pressure=(radius-d)/radius;
     sx+=dx/d*pressure;sy+=dy/d*pressure;
-    if(orderingActive&&other.customEnemy&&other.hp>0){
+    if(!melee&&orderingActive&&other.customEnemy&&other.hp>0){
       const bias=formationOrderBias(enemy,other,fx,fy,pressure);
       sx+=bias.x;sy+=bias.y;
       orderRadial+=bias.radial;
     }
     // Step sideways out of a teammate's firing lane, keeping a stable side.
     const forward=-dx*fx-dy*fy,side=-dx*(-fy)-dy*fx;
-    if(enemy.armed&&forward>0&&Math.abs(side)<24){
+    if(!melee&&forward>0&&Math.abs(side)<24){
       const sign=Math.abs(side)>2?-Math.sign(side):(enemy._bodyOrder%2?1:-1);
       sx+=-fy*sign*.65;sy+=fx*sign*.65;
     }
@@ -26540,16 +26567,21 @@ function updateSimulationEnemies(frameDt){
       distantCombat,closeCombat,searching);
     let moved=0;
     const walkStartX=enemy.x,walkStartY=enemy.y;
-    const allowCombatMove=combatMovementGate(enemy,distance,seesPlayer);
+    const meleeMove=pressingMelee||usesMeleeMovement(enemy);
+    const allowCombatMove=!meleeMove&&combatMovementGate(enemy,distance,seesPlayer);
     const sharedMeleeBusy=!!(enemy.aiMeleeRush?.active||enemy.knifeRig?.attack||enemy.swordRig?.attack);
-    if((!enemy.armed||enemy.meleeEquipped||pressingMelee)&&seesPlayer&&distance>30&&!enemy.meleeAttack&&!sharedMeleeBusy){
+    if(meleeMove&&seesPlayer&&(distance<=30||enemy.meleeAttack||sharedMeleeBusy)){
+      // Hold the current animation rather than falling through to spacing or regrouping.
+      stopLocomotion(enemy);
+    }else if(meleeMove&&seesPlayer){
       const baseSpeed=simulationEnemyMovementSpeed(enemy,'melee',!!sprintTarget);
       // 총을 든 상대에게 맨몸으로 직선 돌진하지 않고 좌우로 흔들며 사선으로 좁힌다.
-      const evade=!pressingMelee&&!meleeState.active;
+      const evade=!pressingMelee&&distance>90&&!(opponent===player?meleeState.active:opponent.meleeEquipped);
       const weave=evade?Math.sin(enemy.scanPhase*3.1+enemy.weaveSeed)*(.42+.28*(enemy.enemyType.meleeAggression||.5)):0;
       const route=simulationNavigationDirection(enemy,opponent.x,opponent.y,dt);
       const forwardX=route.x,forwardY=route.y;
-      const sideX=-forwardY*weave,sideY=forwardX*weave;
+      const offset=enemy.navPath?.length?0:weave;
+      const sideX=-forwardY*offset,sideY=forwardX*offset;
       const length=Math.max(.001,Math.hypot(forwardX+sideX,forwardY+sideY));
       const beforeX=enemy.x,beforeY=enemy.y;
       if(!route.waiting)moveSimulationEnemyWithRecovery(enemy,(forwardX+sideX)/length*baseSpeed*dt,(forwardY+sideY)/length*baseSpeed*dt,dt);
@@ -26602,8 +26634,15 @@ function updateSimulationEnemies(frameDt){
     if(!enemy.meleeAttack&&!enemy.pistolMeleeAttack&&!sharedMeleeBusy&&
       (seesPlayer||investigating)&&Math.hypot(enemy.crowdX||0,enemy.crowdY||0)>.06){
       const beforeX=enemy.x,beforeY=enemy.y;
-      const speed=enemy.armed?28:18;
-      moveSandboxDummy(enemy,(enemy.crowdX||0)*speed*dt,(enemy.crowdY||0)*speed*dt);
+      const speed=meleeMove?18:28;
+      let cx=enemy.crowdX||0,cy=enemy.crowdY||0;
+      if(meleeMove&&seesPlayer){
+        // Keep lateral separation, but do not backpedal to maintain formation.
+        const fx=Math.cos(targetAngle),fy=Math.sin(targetAngle);
+        const back=Math.min(0,cx*fx+cy*fy);
+        cx-=back*fx;cy-=back*fy;
+      }
+      moveSandboxDummy(enemy,cx*speed*dt,cy*speed*dt);
       moved+=Math.hypot(enemy.x-beforeX,enemy.y-beforeY);
     }
     if(!enemy.locomotionStepped)moveSimulationEnemyWithRecovery(enemy,0,0,dt);
@@ -28493,8 +28532,11 @@ function drawWinterDetails(){
    if(d.endHinge){ctx.translate(0,len);ctx.rotate(-Math.PI/2);}
    else{ctx.translate(width,0);ctx.rotate(Math.PI/2);}
   }else if(d.endHinge){ctx.translate(len,width);ctx.rotate(Math.PI);}
-  ctx.fillStyle=d.metal?'#51595b':'#735745';ctx.fillRect(0,0,len,width);
-  ctx.fillStyle='#392f29';ctx.fillRect(0,0,len,1);ctx.fillRect(0,width-1,len,1);
+  if(d.metal){ctx.fillStyle='#51595b';ctx.fillRect(0,0,len,width);}
+  else{
+   ctx.fillStyle='#36292155';ctx.fillRect(0,width/2-1,len,2);
+   ctx.fillStyle='#412f25';ctx.fillRect(0,0,3,width);ctx.fillRect(len-3,0,3,width);
+  }
   if(d.broken){
    if(age<1/3.8)drawDoorSplinters(ctx,len,width,age);
    else{
@@ -28511,10 +28553,10 @@ function drawWinterDetails(){
    else{ctx.translate(0,width/2);ctx.rotate(d.sign*open*Math.PI/2);ctx.translate(0,-width/2);}
    ctx.fillStyle='#231f20';ctx.fillRect(0,0,len,width);
    for(let i=2;i<len-3;i+=10){
-    ctx.fillStyle=d.metal?'#798992':i%3?'#ac7041':'#995930';ctx.fillRect(i,2,9,width-4);
+    ctx.fillStyle=d.metal?'#798992':i%3?'#ac7041':'#995930';ctx.fillRect(i,d.metal?2:1,Math.min(9,len-i-1),width-(d.metal?4:2));
    }
    if(!d.metal)drawWinterCracks(ctx,len,width,1-d.hp/150,d.x+d.y);
-   ctx.fillStyle='#302728';ctx.fillRect(5,1,5,width-2);ctx.fillStyle='#ffdb87';ctx.fillRect(len-14,4,7,5);
+   ctx.fillStyle='#302728';ctx.fillRect(5,1,5,width-2);ctx.fillStyle='#ffdb87';ctx.fillRect(len-14,d.metal?4:width/2-1,7,d.metal?5:2);
   }
   ctx.restore();
  }
@@ -28611,9 +28653,16 @@ function updateWinterAudio(){
  for(const [x,y] of whiteoutFires)distance=Math.min(distance,Math.hypot(player.x-x,player.y-y));
  playWinterSound('fire',(.05+Math.random()*.12)*(1-distance/290)**2);
 }
+const WINTER_LEAF_DEPTH=6;
 function winterDoor(x,y,w,h,metal=false){
+ const frame={x,y,w,h};
+ if(!metal){
+  // Keep the hinge on the centreline of the original opening.
+  if(w>h){y+=(h-WINTER_LEAF_DEPTH)/2;h=WINTER_LEAF_DEPTH;}
+  else{x+=(w-WINTER_LEAF_DEPTH)/2;w=WINTER_LEAF_DEPTH;}
+ }
  const wall=labWall(x,y,w,h);
- const d={x,y,w,h,metal,parts:[wall],hp:metal?Infinity:150,open:false,broken:false,changed:-1,progress:0,sign:-1};
+ const d={x,y,w,h,frame,metal,parts:[wall],hp:metal?Infinity:150,open:false,broken:false,changed:-1,progress:0,sign:-1};
  wall.winterDoor=d;winterDoors.push(d);
 }
 function winterDoorDistance(d,x,y){
@@ -30805,9 +30854,11 @@ function drawLaboratoryFloor(){
 function winterShadowSurfaces(){
  // Join coplanar faces before ray casting, without changing physical colliders.
  const rows=new Map(),surfaces=[];
- for(const w of walls){
-  if(w.visionTransparent)continue;
-  if(w.winterDoor?.progress>0){surfaces.push(w);continue;}
+ for(const block of walls){
+  if(block.visionTransparent)continue;
+  if(block.winterDoor?.progress>0){surfaces.push(block);continue;}
+  // The closed aperture still joins its jambs for the roof and shadow mask.
+  const w=block.winterDoor?.frame||block;
   const horizontal=w.w>=w.h,key=horizontal?'h'+w.y+','+w.h:'v'+w.x+','+w.w;
   if(!rows.has(key))rows.set(key,[]);
   rows.get(key).push(w);
