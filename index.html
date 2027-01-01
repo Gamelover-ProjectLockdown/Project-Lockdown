@@ -544,7 +544,7 @@ function play22LRGunshot(def,ammoId=null,acousticGain=1){
   voice.preservesPitch=false;voice.webkitPreservesPitch=false;
   // .22 LR 산탄은 같은 장약 계열이지만 더 둔탁하게 들리도록 피치만 살짝 낮춘다.
   voice.playbackRate=(ammoId==='shot'?.94:1)*(.985+Math.random()*.03);
-  const weaponGain=def.id==='smg'?.72:(def.revolver?.82:.78);
+  const weaponGain=isSmgId(def.id)?.72:(def.revolver?.82:.78);
   playOneShotSample(voice,(masterVolumeLevel/100)*weaponGain*acousticGain);
 }
 function playFootstepSound(sprinting=false){
@@ -577,7 +577,7 @@ let meleeImpactVoices=0;
 function meleeImpactTone(kind,amount,weaponId=''){
   if(kind==='wall')return {rate:1.2-clamp(amount/300,0,.5),cutoff:4800,gain:.21};
   const weight=({knife:0,armingSword:.48,longsword:1,pistol:.18,revolver:.32,
-    smg:.42,assaultRifle:.57,battleRifle:.72,shotgun:.62,sawedOff:.49,pumpShotgun:.86,lmg:1})[weaponId]||0;
+    smg:.42,smg9:.48,assaultRifle:.57,battleRifle:.72,shotgun:.62,sawedOff:.49,pumpShotgun:.86,lmg:1})[weaponId]||0;
   const power=clamp((amount-10)/240,0,1);
   const blade=kind==='blade';
   return {
@@ -656,7 +656,7 @@ function playMeleeImpactSound(kind,amount,x,y,weaponId=''){
 function playProceduralGunshot(def,acousticGain=1){
   if(!gunAudioContext)return;
   const shotgun=def.magShotgun||isDoubleBarrelId(def.id)||def.id==='pumpShotgun';
-  const smg=def.id==='smg';
+  const smg=isSmgId(def.id);
   const rifle=['battleRifle','auto762Rifle','lmg762','assaultRifle','semi556Rifle','lmg'].includes(def.id);
   const now=gunAudioContext.currentTime;
   const heavy=['heavyRevolver','governmentRevolver'].includes(def.id);
@@ -700,7 +700,7 @@ function playGunshot(def,ammoId=null,actor=guardWeaponContextActor){
   if(def.magShotgun||isDoubleBarrelId(def.id)||def.id==='pumpShotgun'){
     playShotgunSample('shot',acousticGain);return;
   }
-  if(weaponUses22LR(def)||def.id==='pistol9'){
+  if(weaponUses22LR(def)||def.id==='pistol9'||def.id==='smg9'){
     play22LRGunshot(def,ammoId,acousticGain);
     return;
   }
@@ -731,8 +731,8 @@ function playGunshot(def,ammoId=null,actor=guardWeaponContextActor){
     const source=gunAudioContext.createBufferSource();
     const gain=gunAudioContext.createGain();
     source.buffer=buffer;
-    source.playbackRate.value=def.id==='smg'?1.06:1;
-    gain.gain.value=(def.id==='smg'?.34:((isDoubleBarrelId(def.id)||def.id==='pumpShotgun')?.62:.46))*acousticGain;
+    source.playbackRate.value=isSmgId(def.id)?1.06:1;
+    gain.gain.value=(isSmgId(def.id)?.34:((isDoubleBarrelId(def.id)||def.id==='pumpShotgun')?.62:.46))*acousticGain;
     source.connect(gain).connect(masterGainNode);
     source.start();
   }).catch(()=>playProceduralGunshot(def,acousticGain));
@@ -1157,6 +1157,15 @@ for(const drum of [false,true]){
   recoilImpulse:88,accuracyBase:.011,moveSpread:.022,sprintSpread:.065,
   turnSpread:.36,bloomPerShot:.023,maxBloom:.095,bloomRecovery:.078});
 }
+function isSmgId(id){return id==='smg'||id==='smg9';}
+WEAPON_DEFS.splice(WEAPON_DEFS.findIndex(d=>d.id==='smg')+1,0,{
+  ...WEAPON_DEFS.find(d=>d.id==='smg'),id:'smg9',receiverId:'smg',
+  name:'9mm SUBMACHINE GUN',shortName:'9mm SMG',defaultAmmo:'nine',
+  magazineType:'smg9',magazineLabel:'24-RD 9mm SMG MAG',magSize:24,
+  fireDelay:.08,recoilImpulse:59,reloadTime:1.88
+});
+SystemCombat.bonuses.smg9=[...SystemCombat.bonuses.smg];
+SystemCombat.compatibleAmmo.smg9=['nine'];
 const WEAPON_BY_ID=Object.fromEntries(WEAPON_DEFS.map(def=>[def.id,def]));
 Object.assign(WEAPON_BY_ID.grenadeLauncher,{muzzleX:25,gunX:11,primaryGrip:{x:-1.5,y:2.3},supportGrip:{x:9,y:-2.2}});
 // The wrist sits under the grip, rather than beside the receiver. Copy each
@@ -1181,7 +1190,7 @@ function alignRevolverSprite(pose,def){
 // Shotgun power is per pellet; the weapon bonus belongs to one shell, not every pellet.
 const STOPPING_POWER_BALANCE={
   ammo:{standard:100,tracer:100,shot:20,buckshot:30,slug:240,rifle556:160,rifle556AP:80,rifle762:260,rifle762AP:130},
-  weaponBonus:{pistol:0,revolver:10,heavyRevolver:30,smg:15,assaultRifle:20,semi556Rifle:20,battleRifle:40,auto762Rifle:40,lmg762:40,
+  weaponBonus:{pistol:0,revolver:10,heavyRevolver:30,smg:15,smg9:15,assaultRifle:20,semi556Rifle:20,battleRifle:40,auto762Rifle:40,lmg762:40,
     lmg:35,shotgun:20,sawedOff:16,pumpShotgun:40,semiShotgun:40,drumShotgun:40,plasmaPistol:0},
   toughness:{regular:{body:100,head:25},researcher:{body:100,head:25},
     soldier:{body:240,head:60},incompleteSuper:{body:360,head:90},superSoldier:{body:650,head:162.5},
@@ -1206,7 +1215,8 @@ const WEAPON_LOCALIZATION={
   heavyRevolver:{en:'7.62mm REVOLVER',ko:'7.62mm 리볼버'},
   pistol9:{en:'9mm AUTO PISTOL',ko:'9mm 자동권총'},governmentRevolver:{en:'.45-70 REVOLVER',ko:'.45-70 리볼버'},
   plasmaPistol:{en:'PLASMA PISTOL',ko:'플라즈마 권총'},
-  smg:{en:'SUBMACHINE GUN',ko:'기관단총'},
+  smg9:{en:'9mm SMG',ko:'9mm 기관단총'},
+  smg:{en:'.22 LR SMG',ko:'.22 LR 기관단총'},
   semiShotgun:{en:'12G SEMI-AUTO SHOTGUN (5)',ko:'12G 반자동 산탄총 (5발)'},
   drumShotgun:{en:'12G DRUM SHOTGUN (20)',ko:'12G 드럼 반자동 산탄총 (20발)'},
   battleRifle:{en:'7.62mm SEMI-AUTO RIFLE',ko:'7.62mm 반자동소총'},
@@ -1460,7 +1470,7 @@ const weaponStates={
 };
 weaponStates.heavyRevolver=createWeaponState(WEAPON_BY_ID.heavyRevolver,createMagazine('revolver762',6,Array(6).fill('rifle762')));
 weaponStates.sawedOff=createWeaponState(WEAPON_BY_ID.sawedOff,createMagazine('shotgun12',2,Array(2).fill('buckshot')));
-  for(const id of ['pistol9','governmentRevolver','grenadeLauncher','lmg762','semiShotgun','drumShotgun']){const d=WEAPON_BY_ID[id];weaponStates[id]=createWeaponState(d,createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill(d.defaultAmmo)));}
+  for(const id of ['smg9','pistol9','governmentRevolver','grenadeLauncher','lmg762','semiShotgun','drumShotgun']){const d=WEAPON_BY_ID[id];weaponStates[id]=createWeaponState(d,createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill(d.defaultAmmo)));}
 const quickWeaponSlots={one:'smg',two:'shotgun'};
 let activeQuickSlot='one';
 let sidearmWeaponId='pistol';
@@ -1475,7 +1485,7 @@ const inventory={
   aimUpgradeLevel:3,
   selectedWeapon:0,
   selectedAmmo:0,
-  selectedMagazineByType:{pistol22:0,smg22:0,rifle762:0,rifle556:0,rifle556Short10:0,rifle762Banana30:0,drum762:0,box12:0,drum12:0,lmg556:0,pump12tube:0},
+  selectedMagazineByType:{pistol22:0,smg22:0,smg9:0,rifle762:0,rifle556:0,rifle556Short10:0,rifle762Banana30:0,drum762:0,box12:0,drum12:0,lmg556:0,pump12tube:0},
   selectedMagazineRefByType:{},
   loadMotion:{active:false,kind:'load',elapsed:0,duration:.24,ammoId:'standard'},
   loadHold:{active:false,elapsed:0,nextAt:.16,initialDelay:.16,interval:.085},
@@ -2343,14 +2353,14 @@ const SIMULATION_RANGE_WALLS=[
 // 중앙 서쪽의 대형 무기고. 진열대 사이를 직접 걸어 다니며 종류별 무기를 고른다.
 const TEST_ARMORY={x:2560,y:1540,w:840,h:900};
 const ARMORY_TABLES=[
-  {x:2660,y:1690,w:270,h:56,label:'SIDEARMS 1'},
-  {x:2660,y:1780,w:270,h:56,label:'SIDEARMS 2'},
+  {x:2660,y:1690,w:270,h:56,slots:4,label:'PISTOLS / SAWED-OFF'},
+  {x:2660,y:1780,w:270,h:56,label:'REVOLVERS'},
   {x:3030,y:1690,w:350,h:56,label:'5.56mm SEMI / AUTO / LMG'},
   {x:3030,y:1780,w:350,h:56,label:'7.62mm SEMI / AUTO / LMG'},
-  {x:3030,y:1870,w:350,h:56,label:'SMG / LAUNCHER'},
-  {x:2660,y:1870,w:270,h:56,label:'12G / DOUBLE + PUMP'},
-  {x:2660,y:2015,w:270,h:58,label:'12G / SEMI 5 + DRUM 20'},
-  {x:2660,y:2110,w:270,h:58,label:'FRAG / FLASH'},
+  {x:3030,y:1870,w:350,h:56,label:'.22 SMG / 9mm SMG / LAUNCHER'},
+  {x:2660,y:1870,w:270,h:56,slots:2,label:'12G / DOUBLE + PUMP'},
+  {x:2660,y:2015,w:270,h:58,slots:2,label:'12G / SEMI 5 + DRUM 20'},
+  {x:2660,y:2110,w:270,h:58,slots:1,label:'FRAG / FLASH'},
   {x:3030,y:2015,w:290,h:58,label:'MELEE'}
 ];
 const ARMORY_COLLIDERS=ARMORY_TABLES.map(table=>({
@@ -4191,7 +4201,7 @@ function muzzleFlashLightRadius(def){
   if(!def)return 210;
   if(isDoubleBarrelId(def.id))return 350;
   if(def.id==='pumpShotgun')return 380;
-  if(def.id==='smg')return 265;
+  if(isSmgId(def.id))return 265;
   return 210;
 }
 
@@ -4588,7 +4598,7 @@ function pistolPoseAt(progress){
   const rifleGrip=['battleRifle','auto762Rifle','assaultRifle','semi556Rifle','lmg','lmg762','semiShotgun','drumShotgun'].includes(def.id);
   const rifleCarryTurn=normAngle(player.headAngle-player.weaponAngle-Math.PI/12);
   const longGunBaseY=sidearm?0:
-    (def.id==='smg'?5.0:((def.receiverId||def.id)==='battleRifle'?5.1:(def.id==='lmg'?5.4:(isDoubleBarrelId(def.id)?3.0:4.0))));
+    (isSmgId(def.id)?5.0:((def.receiverId||def.id)==='battleRifle'?5.1:(def.id==='lmg'?5.4:(isDoubleBarrelId(def.id)?3.0:4.0))));
   // 총열이 긴 만큼 회전축을 오른쪽으로 보정해 총 전체가 몸 중앙에 놓이게 한다.
   const longGunCarryY=def.id==='lmg'?11.2:((def.receiverId||def.id)==='battleRifle'?10.5:
     (def.id==='pumpShotgun'?10:(isDoubleBarrelId(def.id)?6.5:4.2)));
@@ -4739,7 +4749,7 @@ function snapshotCurrentWeaponPose(){
   );
   if(pose.longGunSprint>0){
     const supportX=(def.receiverId||def.id)==='battleRifle'?16.3:
-      (def.id==='smg'?5.5:(isDoubleBarrelId(def.id)?6.5:10));
+      (isSmgId(def.id)?5.5:(isDoubleBarrelId(def.id)?6.5:10));
     primaryHand=lerpPoint(primaryHand,gunPoint(pose,-3.5,1.5),pose.longGunSprint);
     supportHand=lerpPoint(supportHand,gunPoint(pose,supportX,-1.5),pose.longGunSprint);
   }else if(['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(def.id)&&pistolOneHandBlend()>0){
@@ -4855,7 +4865,7 @@ function currentReloadDuration(def=currentWeaponDef()){
   if(pistol.reloadKeepMagazine)return def.reloadTime+.65;
   // 기관단총의 빈 총 장전은 탄창 삽입 뒤 노리쇠 조작과 재파지 시간이 더 든다.
   return def.reloadTime+(
-    pistol.reloadWasEmpty&&def.id==='smg'?.52:0
+    pistol.reloadWasEmpty&&isSmgId(def.id)?.52:0
   );
 }
 function pumpForeEndBack(state,def){
@@ -4886,7 +4896,7 @@ function currentReloadProgress(def=currentWeaponDef()){
   if(def.id==='pumpShotgun')return clamp(pistol.reloadElapsed/currentReloadDuration(def),0,1);
   if(pistol.reloadKeepMagazine)return clamp(pistol.reloadElapsed/currentReloadDuration(def),0,1);
   const base=def.reloadTime;
-  if(!(pistol.reloadWasEmpty&&def.id==='smg')){
+  if(!(pistol.reloadWasEmpty&&isSmgId(def.id))){
     return clamp(pistol.reloadElapsed/base,0,1);
   }
   // 탄창 삽입(68%)까지의 실제 시간은 유지하고, 그 뒤 노리쇠 구간만 늘린다.
@@ -5481,7 +5491,7 @@ function firearmDistanceDamageScale(projectile,x,y){
     fullDamageDistance=50;normalDamageDistance=100;peakDamageScale=2;
   }else if(weaponId==='heavyRevolver'){
     fullDamageDistance=100;normalDamageDistance=200;peakDamageScale=2;
-  }else if(weaponId==='smg'){
+  }else if(isSmgId(weaponId)){
     fullDamageDistance=50;normalDamageDistance=150;peakDamageScale=1.5;
   }else if(['assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762'].includes(weaponId)){
     // Shared rifle bonus: full within 50 world units, fading to normal at 100.
@@ -6309,7 +6319,7 @@ function restartGame(){
   );
   weaponStates.heavyRevolver=createWeaponState(WEAPON_BY_ID.heavyRevolver,createMagazine('revolver762',6,Array(6).fill('rifle762')));
   weaponStates.sawedOff=createWeaponState(WEAPON_BY_ID.sawedOff,createMagazine('shotgun12',2,Array(2).fill('buckshot')));
-  for(const id of ['pistol9','governmentRevolver','grenadeLauncher','lmg762','semiShotgun','drumShotgun']){const d=WEAPON_BY_ID[id];weaponStates[id]=createWeaponState(d,createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill(d.defaultAmmo)));}
+  for(const id of ['smg9','pistol9','governmentRevolver','grenadeLauncher','lmg762','semiShotgun','drumShotgun']){const d=WEAPON_BY_ID[id];weaponStates[id]=createWeaponState(d,createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill(d.defaultAmmo)));}
   weaponStates.revolver=createWeaponState(
     WEAPON_BY_ID.revolver,createMagazine('revolver22',10,Array(10).fill('standard'))
   );
@@ -6331,7 +6341,7 @@ function restartGame(){
   );
   pistol=weaponStates.pistol;
   inventory.open=false;inventory.selectedWeapon=0;inventory.selectedAmmo=0;
-inventory.selectedMagazineByType={pistol22:0,revolver22:0,smg22:0,rifle762:0,rifle556:0,rifle556Short10:0,rifle762Banana30:0,drum762:0,box12:0,drum12:0,lmg556:0,pump12tube:0};
+inventory.selectedMagazineByType={pistol22:0,revolver22:0,smg22:0,smg9:0,rifle762:0,rifle556:0,rifle556Short10:0,rifle762Banana30:0,drum762:0,box12:0,drum12:0,lmg556:0,pump12tube:0};
   inventory.loose={slug:8,nine:90,government:30,standard:60,tracer:24,shot:24,buckshot:18,rifle556:120,rifle556AP:60,rifle762AP:40};
   inventory.loose.grenade40=24;
   inventory.magazines=[
@@ -7707,7 +7717,7 @@ function updateSoundEvents(dt){
 
 function gunshotNoiseRadius(def){
   if(!def)return NOISE_PISTOL_RADIUS;
-  if(def.id==='smg')return NOISE_SMG_RADIUS;
+  if(isSmgId(def.id))return NOISE_SMG_RADIUS;
   if(isDoubleBarrelId(def.id))return NOISE_SHOTGUN_RADIUS;
   if(def.id==='pumpShotgun')return NOISE_PUMP_SHOTGUN_RADIUS;
   if(['assaultRifle','semi556Rifle','battleRifle','auto762Rifle','lmg762'].includes(def.id))return 1040;
@@ -7910,7 +7920,7 @@ function guardRangedProfile(guard,distance){
   const linear=clamp((FOV_RADIUS-distance)/(FOV_RADIUS-80),0,1);
   const proximity=linear*linear;
 
-  if(def.id==='smg'){
+  if(isSmgId(def.id)){
     // 기관단총은 기존 거리 기반 단발→연사 템포 유지.
     return{
       weaponClass:'smg',
@@ -9160,7 +9170,7 @@ function applyLateralShotRecoil(def,power=1){
   const sidearm=['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(def.id);
   // Game-tuned grip/weapon tendencies, not a mandatory real-world direction.
   const bias={pistol:-.64,pistol9:-.68,revolver:-.60,heavyRevolver:-.72,
-    governmentRevolver:-.74,plasmaPistol:-.58,sawedOff:-.70,smg:-.55,
+    governmentRevolver:-.74,plasmaPistol:-.58,sawedOff:-.70,smg:-.55,smg9:-.55,
     assaultRifle:-.52,semi556Rifle:-.52,lmg:-.48,battleRifle:.55,
     auto762Rifle:.62,pumpShotgun:-.55,shotgun:-.52,grenadeLauncher:-.48}[def.id]??-.55;
   const ads=clamp(player.aimBlend||0,0,1);
@@ -11800,7 +11810,7 @@ function updateAimMotion(targetAngle,dt){
   const aimSpeed=aimSpeedMultiplier();
   const def=currentWeaponDef();
   const baseTurnRate=['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(def.id)?5.8:
-    (def.id==='smg'?5.2:(['assaultRifle','semi556Rifle'].includes(def.id)?4.7:
+    (isSmgId(def.id)?5.2:(['assaultRifle','semi556Rifle'].includes(def.id)?4.7:
       ((def.receiverId||def.id)==='battleRifle'?4.1:(def.id==='lmg'?3.55:(isDoubleBarrelId(def.id)?4.4:4.0)))));
   const turnRate=baseTurnRate*aimSpeed*(magazinePickup.active?.78:1);
 
@@ -11823,7 +11833,7 @@ function updateAimMotion(targetAngle,dt){
   player.sprintArmLead=(player.sprintArmLead||0)+(leadTarget-(player.sprintArmLead||0))*(1-Math.exp(-dt*(runFire?22:8)));
   const leadBlend=sidearm?player.sprintArmLead:0;
   const maxWeaponLead=sidearm?.22:
-    (def.id==='smg'?.18:.14);
+    (isSmgId(def.id)?.18:.14);
   const leftLimit=maxWeaponLead+(Math.PI/4-maxWeaponLead)*leadBlend;
   const rightLimit=maxWeaponLead+(Math.PI/2-maxWeaponLead)*leadBlend;
   const remainingFromBody=normAngle(compensatedGunAimAngle()-player.bodyAngle);
@@ -12209,7 +12219,7 @@ function drawGroundWeaponDebris(){
     const rifleMagazine=droppedType==='rifle762';
     const assaultMagazine=droppedType==='rifle556'||droppedType==='rifle556Short10';
     const lmgBox=droppedType==='lmg556';
-    const length=lmgBox?13:(rifleMagazine?7:(droppedType==='rifle556Short10'?6:(assaultMagazine?12:(droppedType==='smg22'?12:8))));
+    const length=lmgBox?13:(rifleMagazine?7:(droppedType==='rifle556Short10'?6:(assaultMagazine?12:(droppedType==='smg22'?12:droppedType==='smg9'?10:8))));
     const thickness=lmgBox?9:(rifleMagazine?6:(assaultMagazine?5:4));
     ctx.fillStyle='#171a1c';
     ctx.fillRect(-length/2,-thickness/2,length,thickness);
@@ -12377,8 +12387,7 @@ function drawTestArmory(){
     ctx.fillStyle='#353c3d';ctx.fillRect(t.x+10,t.y+table.h-10,table.w-20,6);
     ctx.fillStyle='#d1d6cf';ctx.font='bold 8px monospace';ctx.textAlign='left';
     ctx.fillText(table.label,t.x+10,t.y-7);
-    const slots=table.label.startsWith('SIDEARMS')?(table.y===1690?4:3):
-      table.label.startsWith('FRAG')?1:table.label.startsWith('12G')||table.label.startsWith('SMG')?2:3;
+    const slots=table.slots||3;
     ctx.fillStyle='#384341';
     for(let i=1;i<slots;i++)ctx.fillRect(t.x+Math.round(i*table.w/slots),t.y+15,2,table.h-30);
     ctx.fillStyle='#1a1f20';ctx.fillRect(t.x+18,t.y+14,table.w-36,2);
@@ -12417,7 +12426,8 @@ function startDoubleBarrelSmoke(owner,state,barrel,chamber=false,warmth=1){
   barrelSmokeEmitters.set(key,{owner,state,weaponId:state.weaponId,barrel,chamber,profile,
     age:0,accumulator:chamber?1:0,heat:.65*warmth,duration:chamber?.85+.35*warmth:base.duration});
 }
-const MUZZLE_HEAT_DAMAGE={pistol9:5,heavyRevolver:8,governmentRevolver:11,pistol:4,revolver:5,smg:4,assaultRifle:7,semi556Rifle:7,battleRifle:10,auto762Rifle:10,lmg762:10,lmg:8,shotgun:14,sawedOff:14,pumpShotgun:12,semiShotgun:12,drumShotgun:12};
+BARREL_SMOKE_PROFILES.smg9=BARREL_SMOKE_PROFILES.smg;
+const MUZZLE_HEAT_DAMAGE={pistol9:5,heavyRevolver:8,governmentRevolver:11,pistol:4,revolver:5,smg:4,smg9:5,assaultRifle:7,semi556Rifle:7,battleRifle:10,auto762Rifle:10,lmg762:10,lmg:8,shotgun:14,sawedOff:14,pumpShotgun:12,semiShotgun:12,drumShotgun:12};
 function muzzleObstacleDistance(x,y,angle,range){
   let distance=castObstacleRay(x,y,angle,range,true);
   const ux=Math.cos(angle),uy=Math.sin(angle);
@@ -12476,7 +12486,7 @@ function spawnMuzzleDischarge(x,y,angle,def,owner=player,barrelIndex=0){
     duration:smoke.duration+(def.automatic?heat*.18:0)});
   }
   const profile={
-    pistol:[19,5,.052,.30],revolver:[22,6,.060,.34],smg:[23,5,.048,.29],
+    pistol:[19,5,.052,.30],revolver:[22,6,.060,.34],smg:[23,5,.048,.29],smg9:[25,5,.05,.30],
     battleRifle:[39,8,.064,.39],assaultRifle:[31,7,.055,.34],lmg:[37,8,.061,.38],
     shotgun:[43,12,.072,.44],sawedOff:[38,11,.075,.46],semiShotgun:[34,9,.065,.40],drumShotgun:[34,9,.065,.40],pumpShotgun:[34,9,.065,.40]
   }[def.id]||[20,5,.052,.30];
@@ -13447,7 +13457,7 @@ function drawMagazineLocal(x,y,angle,alpha=1,magazineType=null){
   const rifleMagazine=type==='rifle762'||type==='rifle762Banana30'||type==='box12';
   const assaultMagazine=type==='rifle556'||type==='rifle556Short10';
   const lmgBox=type==='lmg556';
-  const length=lmgBox?13:(type==='rifle762Banana30'?14:(type==='rifle556Short10'?6:(rifleMagazine?7:(assaultMagazine?12:(type==='smg22'?12:8)))));
+  const length=lmgBox?13:(type==='rifle762Banana30'?14:(type==='rifle556Short10'?6:(rifleMagazine?7:(assaultMagazine?12:(type==='smg22'?12:type==='smg9'?10:8)))));
   const thickness=lmgBox?9:(rifleMagazine?6:(assaultMagazine?5:3));
   ctx.save();
   ctx.globalAlpha=alpha;
@@ -13600,6 +13610,7 @@ function paintWeaponArtV2(c,def,state={},open=0){
  p([[back,-2],[back+1,-3],[end-1,-3],[end,-2],[end,2.5],[end-1,3.5],[back+1,3.5],[back,2]],ink);
  r(back+1,-2.3,end-back-2,5,steel);r(back+2,-2.3,end-back-4,.6,edge);
  r(-1,-.7,end,1.4,dark);rail(0,-2,smg?7:9);pin(-2,1.2);pin(end-2,1.5);
+ if(id==='smg9')r(-3,-2,1.5,5,'#bd9550');
   if(state.magazine&&def.id!=='lmg762'&&def.id!=='drumShotgun'){
    if(lmg){p([[-1,3],[10,3],[11,4],[11,11],[-1,11]],ink);r(0,4,10,6,'#53624b');r(1,4,8,.7,'#98a080');r(2,6,6,3,'#3a473b');r(0,10,11,1,ink);}
   else{
@@ -13970,7 +13981,7 @@ function drawPistolFrame(breakOpen=0){
     ctx.fillStyle='#171b1d';ctx.fillRect(33.5,-1.6,2.5,3.2);
     return;
   }
-  if(currentWeaponDef().id==='smg'){
+  if(isSmgId(currentWeaponDef().id)){
     // MP5K 기반 탑뷰: 짧은 원통형 리시버, 짧은 총열, 넓은 전방 덮개.
     // 어깨 지지는 두꺼운 판 대신 1픽셀 와이어 두 줄과 얇은 뒤판만 남긴다.
     ctx.fillStyle='#5b6264';
@@ -14068,7 +14079,7 @@ function drawPistolSlide(slideOffset){
     ctx.fillStyle='#9aa09f';ctx.fillRect(7+slideOffset,-4.3,1.3,2.2);
     return;
   }
-  if(currentWeaponDef().id==='smg'){
+  if(isSmgId(currentWeaponDef().id)){
     // 우측 배출구와 좌측 노리쇠 손잡이가 볼트와 함께 왕복한다.
     ctx.fillStyle='#171b1d';
     ctx.fillRect(2,0,6,3);
@@ -14270,7 +14281,7 @@ function buildPistolRig(){
   const weaponPickupPose=buildWeaponPickupPose();
   const meleeAttack=['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(def.id)?pistolMelee.attack:null;
   const meleeProgress=meleeAttack?pistolMeleeProgress():0;
-  const smgAttack=def.id==='smg'?smgMelee.attack:null;
+  const smgAttack=isSmgId(def.id)?smgMelee.attack:null;
   const smgProgress=smgAttack?smgMeleeProgress():0;
   const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','assaultRifle','semi556Rifle','lmg','pumpShotgun','shotgun','grenadeLauncher'].includes(def.id)?rifleMelee.attack:null;
   const rifleProgress=rifleAttack?rifleMeleeProgress():0;
@@ -14388,7 +14399,7 @@ function buildPistolRig(){
     supportGrip=gunPoint(pose,def.supportGrip.x-6*pumpForeEndBack(pistol,def),def.supportGrip.y);
   }
   const pouchHand={x:-5,y:-11.5};
-  const stagingHand={x:def.id==='smg'?12:10,y:-11.5};
+  const stagingHand={x:isSmgId(def.id)?12:10,y:-11.5};
   const magazineWell=gunPoint(
     pose,def.magazineWell.x,def.magazineWell.y
   );
@@ -14410,9 +14421,9 @@ function buildPistolRig(){
   let slideOffset=shotSlideOffset();
   const slideTravel=def.slideTravel;
   // 빈 총 장전에서는 잠긴 위치보다 더 뒤로 확실히 당겼다가 놓는다.
-  const pulledSlide=slideTravel+(def.id==='smg'?2.8:2.2);
-  const actionX=def.id==='smg'?6:8;
-  const actionY=def.id==='smg'?-4:-2.5;
+  const pulledSlide=slideTravel+(isSmgId(def.id)?2.8:2.2);
+  const actionX=isSmgId(def.id)?6:8;
+  const actionY=isSmgId(def.id)?-4:-2.5;
 
   // 평상시에는 왼손도 그립을 감싸 양손으로 파지한다. 장전할 때만 총에서
   // 손을 떼고 몸 바깥쪽을 돌아 탄창 주머니로 이동한다.
@@ -14604,7 +14615,7 @@ function buildPistolRig(){
     const carry=pose.longGunSprint;
 const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
       (['assaultRifle','semi556Rifle','lmg'].includes(def.id)?def.supportGrip.x:
-      (def.id==='smg'?5.5:(isDoubleBarrelId(def.id)?6.5:10)));
+      (isSmgId(def.id)?5.5:(isDoubleBarrelId(def.id)?6.5:10)));
     // 질주 중에도 손이 몸에서 따로 노는 모양이 되지 않도록 오른손은 총몸 뒤,
     // 왼손은 핸드가드에 고정한다. 총은 머리 앞에서 거의 가로로 놓인다.
     primaryHand=lerpPoint(
@@ -14763,7 +14774,7 @@ function playerShoulders(){
   const rotate=(x,y)=>({x:x*c-y*s,y:x*s+y*c});
   const support=rotate(.5,-6.3);
   const primary=rotate(-.5,6.3);
-  if(currentWeaponDef().id==='smg'&&smgMelee.attack){
+  if(isSmgId(currentWeaponDef().id)&&smgMelee.attack){
     if(smgMelee.attack==='muzzle'){
       const reach=smgMuzzlePulse01(smgMeleeProgress());
       // 총구만 빠지는 대신 양쪽 어깨도 함께 밀고 들어가 찌르기를 크게 만든다.
@@ -15821,7 +15832,7 @@ function drawWorkbenchMagazine(magazine,def,x,top){
     }
     return;
   }
-  const smg=def.id==='smg';
+  const smg=isSmgId(def.id);
   const rifle=(def.receiverId||def.id)==='battleRifle';
   const assault=(def.receiverId||def.id)==='assaultRifle';
   const lmg=def.id==='lmg';
@@ -16806,7 +16817,7 @@ for(const type of SIMULATION_ENEMY_TYPES)type.toughness=type.toughness??STOPPING
 const ENEMY_BODY_ARMORS={none:null,guardVest:[15,100],soldierVest:[35,180],riotVest:[60,300]};
 const ENEMY_HEAD_ARMORS={none:null,soldierHelmet:[12,100],riotHelmet:[18,180]};
 const ENEMY_BODY_ARMOR_IDS=Object.keys(ENEMY_BODY_ARMORS),ENEMY_HEAD_ARMOR_IDS=Object.keys(ENEMY_HEAD_ARMORS);
-const ENEMY_PRIMARY_IDS=['none','smg','assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','pumpShotgun','shotgun','grenadeLauncher'];
+const ENEMY_PRIMARY_IDS=['none','smg','smg9','assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','pumpShotgun','shotgun','grenadeLauncher'];
 const ENEMY_SIDEARM_IDS=['none','pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'];
 const ENEMY_MELEE_IDS=['none','knife','armingSword','longsword'];
 const simulationEnemies=[];
@@ -16884,7 +16895,7 @@ const companionMaker={...companionTypeDefaults(5),typePage:1,scroll:0,count:1,
 Object.assign(simulationControl,companionTypeDefaults(simulationControl.typeIndex));
 const COMPANION_CONSOLE={x:SIMULATION_RANGE.x-100,y:SIMULATION_RANGE.y+130};
 const SIMULATION_CLEANUP_CONSOLE={x:SIMULATION_RANGE.consoleX+130,y:SIMULATION_RANGE.consoleY};
-const COMPANION_PRIMARY_IDS=['none','smg','assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','pumpShotgun','shotgun','grenadeLauncher'];
+const COMPANION_PRIMARY_IDS=['none','smg','smg9','assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','pumpShotgun','shotgun','grenadeLauncher'];
 let TEAM_FIELD_W=WORLD_W/Math.SQRT2,TEAM_FIELD_H=WORLD_H/Math.SQRT2;
 const teamBattleRoster={blue:[],red:[]};
 const teamBudgetLimits={blue:null,red:null};
@@ -17790,8 +17801,8 @@ function updateCompanionGunMelee(ally,target,sees,dt){
   withGuardWeaponContext(ally,()=>{
     player.sprinting=false;player.sprintBlend=0;
     const id=ally.weaponId;
-    const begin=id==='smg'?beginSmgMelee:['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(id)?beginPistolMelee:beginRifleMelee;
-    const update=id==='smg'?updateSmgMelee:['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(id)?updatePistolMelee:updateRifleMelee;
+    const begin=isSmgId(id)?beginSmgMelee:['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(id)?beginPistolMelee:beginRifleMelee;
+    const update=isSmgId(id)?updateSmgMelee:['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(id)?updatePistolMelee:updateRifleMelee;
     if(!busy&&begin())ally.gunMeleeCooldown=1.3;
     update(dt);
   });
@@ -18307,9 +18318,10 @@ const testLongswordPickup={
   weaponId:'longsword'
 };
 const testPistolPickup={x:2700,y:1723,weaponId:'pistol'};
-const testSmgWeaponPickup={x:3075,y:1723,weaponId:'smg'};
+const testSmg9WeaponPickup={x:3205,y:1900,weaponId:'smg9'};
+const testSmgWeaponPickup={x:3088,y:1900,weaponId:'smg'};
 const testShotgunWeaponPickup={x:2730,y:2048,weaponId:'shotgun'};
-const testLauncherWeaponPickup={x:3280,y:1900,weaponId:'grenadeLauncher'};
+const testLauncherWeaponPickup={x:3322,y:1900,weaponId:'grenadeLauncher'};
 const testKnifePickup={x:3075,y:2048,weaponId:'knife'};
 const testArmingSwordPickup={x:3180,y:2048,weaponId:'armingSword'};
 const armorySidearmPickups=[testPistolPickup,{x:2795,y:1723,weaponId:'pistol9'},testPlasmaPickup,testSidearmPickup,{x:2795,y:1803,weaponId:'heavyRevolver'},{x:2890,y:1803,weaponId:'governmentRevolver'},{x:2900,y:1720,weaponId:'sawedOff'}];
@@ -18318,7 +18330,7 @@ const testSemiShotgun={x:2720,y:2044,weaponId:'semiShotgun'},testDrumShotgun={x:
 const armoryPrimaryPickups=[
   testAssaultWeaponPickup,testSemi556WeaponPickup,testLmgWeaponPickup,
   testWeaponPickup,testAuto762WeaponPickup,testLmg762WeaponPickup,
-  testSmgWeaponPickup,testLauncherWeaponPickup,
+  testSmgWeaponPickup,testSmg9WeaponPickup,testLauncherWeaponPickup,
   testShotgunWeaponPickup,testPumpWeaponPickup,testSemiShotgun,testDrumShotgun
 ];
 const armoryMeleePickups=[testKnifePickup,testArmingSwordPickup,testLongswordPickup];
@@ -18329,15 +18341,15 @@ function resetArmoryPickups(){
     for(const item of list)item.playerPickupPending=false;
   }
   testSemiShotgun.weaponId='semiShotgun';testDrumShotgun.weaponId='drumShotgun';
-  const positions=[[3195,1720],[3078,1720],[3312,1720],[3078,1810],[3195,1810],[3312,1810],
-    [3110,1900],[3280,1900],[2720,1900],[2850,1900],[2720,2044],[2850,2044]];
-  for(const id of ['semiShotgun','drumShotgun']){
+  const positions=[[3205,1720],[3088,1720],[3322,1720],[3088,1810],[3205,1810],[3322,1810],
+    [3088,1900],[3205,1900],[3322,1900],[2728,1900],[2863,1900],[2728,2044],[2863,2044]];
+  for(const id of ['smg9','semiShotgun','drumShotgun']){
     const d=WEAPON_BY_ID[id];
     if(!inventory.magazines.some(m=>m.magazineType===d.magazineType))
-      for(let i=0;i<2;i++)inventory.magazines.push(createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill('buckshot')));
+      for(let i=0;i<2;i++)inventory.magazines.push(createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill(d.defaultAmmo)));
   }
   armoryPrimaryPickups.forEach((item,i)=>{item.x=positions[i][0];item.y=positions[i][1];});
-  const sidePositions=[[2692,1720],[2760,1720],[2828,1720],[2704,1810],[2795,1810],[2884,1810],[2894,1720]];
+  const sidePositions=[[2694,1720],[2761,1720],[2829,1720],[2705,1810],[2795,1810],[2885,1810],[2896,1720]];
   armorySidearmPickups.forEach((item,i)=>{item.x=sidePositions[i][0];item.y=sidePositions[i][1];});
   testKnifePickup.x=3075;testKnifePickup.y=2044;
   testArmingSwordPickup.x=3180;testArmingSwordPickup.y=2044;
@@ -18348,7 +18360,7 @@ function resetArmoryPickups(){
   testPistolPickup.weaponId='pistol';
   testSidearmPickup.weaponId='revolver';
   testPlasmaPickup.weaponId='plasmaPistol';
-  testSmgWeaponPickup.weaponId='smg';
+  testSmgWeaponPickup.weaponId='smg';testSmg9WeaponPickup.weaponId='smg9';
   testAssaultWeaponPickup.weaponId='assaultRifle';
   testLmgWeaponPickup.weaponId='lmg';
   testSemi556WeaponPickup.weaponId='semi556Rifle';
@@ -18612,8 +18624,9 @@ function drawTestWeaponPickup(pickup=testWeaponPickup){
     ctx.fillStyle='#5a3827';ctx.fillRect(-21,-2.4,13,4.8);
     ctx.fillStyle='#303638';ctx.fillRect(-8,-3,20,6);
     ctx.fillStyle='#6c7475';ctx.fillRect(11,-1.4,19,2.8);
-  }else if(def.id==='smg'){
+  }else if(isSmgId(def.id)){
     ctx.fillStyle='#252b2d';ctx.fillRect(-15,-4,25,8);
+    if(def.id==='smg9'){ctx.fillStyle='#bd9550';ctx.fillRect(-10,-4,3,8);}
     ctx.fillStyle='#697173';ctx.fillRect(8,-2,10,4);
   }else if((def.receiverId||def.id)==='assaultRifle'){
     ctx.fillStyle='#252b2d';ctx.fillRect(-17,-3,9,6);
@@ -20318,7 +20331,7 @@ function smgBodyPushPose(p){
 
 function beginSmgMelee(){
   if(!guardWeaponContextActor&&(player.disabledUntil||0)>lightingTime)return false;
-  if(player.hp<=0||meleeState.active||currentWeaponDef().id!=='smg'||
+  if(player.hp<=0||meleeState.active||!isSmgId(currentWeaponDef().id)||
     pistol.reloading||magazinePickup.active||weaponSwitch.active||
     meleeBlockedBySprint())return false;
   if(smgMelee.attack)return false;
@@ -22201,7 +22214,7 @@ function drawMeleeHud(){
       W-176,56
     );
   }
-  else if(currentWeaponDef().id==='smg')text('B MODE · SPACE MELEE ×2',W-176,56);
+  else if(isSmgId(currentWeaponDef().id))text('B MODE · SPACE MELEE ×2',W-176,56);
   else if(['assaultRifle','semi556Rifle'].includes(currentWeaponDef().id))text('B MODE · SPACE RIFLE COMBO',W-176,56);
   else if(currentWeaponDef().id==='lmg')text('100-RD BOX · SPACE HEAVY RIFLE COMBO',W-176,56);
   else if(['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun'].includes(currentWeaponDef().id))text('SPACE  SPEAR → SWEEP → SLAM',W-176,56);
@@ -22378,7 +22391,7 @@ window.addEventListener('keydown',event=>{
     event.stopImmediatePropagation();
     knifeState.guardHeld=true;
   }else if(event.code==='Space'&&!event.repeat&&!inventory.open&&
-    (meleeState.active||['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(currentWeaponDef().id)||currentWeaponDef().id==='smg'||
+    (meleeState.active||['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(currentWeaponDef().id)||isSmgId(currentWeaponDef().id)||
       ['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','assaultRifle','semi556Rifle','lmg','pumpShotgun'].includes(currentWeaponDef().id)||isDoubleBarrelId(currentWeaponDef().id))){
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -22391,7 +22404,7 @@ window.addEventListener('keydown',event=>{
     }else if(shoveFoldedGunContact()){
       // 초근접 총몸 밀치기는 입력할 때만 시작한다.
     }
-    else if(currentWeaponDef().id==='smg')beginSmgMelee();
+    else if(isSmgId(currentWeaponDef().id))beginSmgMelee();
     else if(['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','assaultRifle','semi556Rifle','lmg','pumpShotgun','shotgun','grenadeLauncher'].includes(currentWeaponDef().id))beginRifleMelee();
     else beginShotgunMelee();
   }
@@ -22931,7 +22944,7 @@ function resetMeleeSandbox(){
     createMagazine('pistol22',20,Array(20).fill('standard'))
   );
   weaponStates.heavyRevolver=createWeaponState(WEAPON_BY_ID.heavyRevolver,createMagazine('revolver762',6,Array(6).fill('rifle762')));
-  for(const id of ['pistol9','governmentRevolver','grenadeLauncher','lmg762','semiShotgun','drumShotgun']){const d=WEAPON_BY_ID[id];weaponStates[id]=createWeaponState(d,createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill(d.defaultAmmo)));}
+  for(const id of ['smg9','pistol9','governmentRevolver','grenadeLauncher','lmg762','semiShotgun','drumShotgun']){const d=WEAPON_BY_ID[id];weaponStates[id]=createWeaponState(d,createMagazine(d.magazineType,d.magSize,Array(d.magSize).fill(d.defaultAmmo)));}
   weaponStates.revolver=createWeaponState(
     WEAPON_BY_ID.revolver,
     createMagazine('revolver22',10,Array(10).fill('standard'))
@@ -22969,7 +22982,7 @@ function resetMeleeSandbox(){
   inventory.open=false;
   inventory.selectedWeapon=0;
   inventory.selectedAmmo=0;
-inventory.selectedMagazineByType={pistol22:0,revolver22:0,smg22:0,rifle762:0,rifle556:0,rifle556Short10:0,rifle762Banana30:0,drum762:0,box12:0,drum12:0,lmg556:0,pump12tube:0};
+inventory.selectedMagazineByType={pistol22:0,revolver22:0,smg22:0,smg9:0,rifle762:0,rifle556:0,rifle556Short10:0,rifle762Banana30:0,drum762:0,box12:0,drum12:0,lmg556:0,pump12tube:0};
   inventory.loose={slug:8,nine:90,government:30,standard:180,tracer:60,shot:24,buckshot:36,rifle762:120,rifle762AP:60,rifle556:180,rifle556AP:90};
   inventory.magazines=[
     createMagazine('pump12tube',5,Array(5).fill('buckshot')),
@@ -23583,7 +23596,7 @@ function firearmCollisionProfile(def){
     case'pistol9':case'pistol':return{rear:-8.5*2/3*(def.spriteScale||1),front:def.muzzleX,width:3.5*2/3*(def.spriteScale||1)};
     case'governmentRevolver':case'heavyRevolver':case'revolver':return{rear:-7.5*(def.spriteScale||1),front:def.muzzleX,width:3*(def.spriteScale||1)};
     case'plasmaPistol':return{rear:-10.5,front:def.muzzleX,width:5.1};
-    case'smg':return{rear:-11.5,front:def.muzzleX,width:4.4};
+    case'smg9':case'smg':return{rear:-11.5,front:def.muzzleX,width:4.4};
     case'battleRifle':return{rear:-15,front:def.muzzleX,width:4.6};
     case'assaultRifle':return{rear:-14,front:def.muzzleX,width:4.4};
     case'lmg':return{rear:-16,front:def.muzzleX,width:5.2};
@@ -25835,7 +25848,7 @@ function updateSimulationEnemyCloseCombat(enemy,dt,distance,seesPlayer,targetAng
     if(rig){
       const progress=clamp((rig.elapsed||0)/Math.max(.001,rig.duration||1),0,1);
       const id=enemy.weaponState.weaponId;
-      const impactAt=id==='shotgun'?.59:id==='smg'?.30:
+      const impactAt=id==='shotgun'?.59:isSmgId(id)?.30:
         ['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(id)?.35:.53;
       if(progress<impactAt)enemy.aiGunMeleeHitDone=false;
       if(!enemy.aiGunMeleeHitDone&&progress>=impactAt&&progress<.83){
@@ -25854,7 +25867,7 @@ function updateSimulationEnemyCloseCombat(enemy,dt,distance,seesPlayer,targetAng
         if(point){
           enemy.aiGunMeleeHitDone=true;
           const scale={researcher:.38,guard:.52,soldier:.72,riot:.78,incompleteSuper:.88,superSoldier:1}[enemy.enemyKind]||.6;
-          const base=id==='shotgun'?shotgunMelee.damage:id==='smg'?smgMelee.bodyPushDamage:
+          const base=id==='shotgun'?shotgunMelee.damage:isSmgId(id)?smgMelee.bodyPushDamage:
             id==='pumpShotgun'?Math.round(rifleMelee.sweepDamage*1.28):
             id==='lmg'?Math.round(rifleMelee.sweepDamage*1.38):
             id==='plasmaPistol'?5:
@@ -26709,7 +26722,7 @@ function drawSimulationWeaponFrame(enemy,state){
     ctx.fillStyle='#313638';ctx.fillRect(-3,2,3,7);ctx.restore();return;
   }
   const shotgun=['pumpShotgun','shotgun','sawedOff'].includes(def.id);
-  const lmg=def.id==='lmg',battle=(def.receiverId||def.id)==='battleRifle',smg=def.id==='smg';
+  const lmg=def.id==='lmg',battle=(def.receiverId||def.id)==='battleRifle',smg=isSmgId(def.id);
   const length=shotgun?(isDoubleBarrelId(def.id)?36:41):lmg?45:battle?43:smg?28:39;
   const stock=smg?7:12;
   ctx.fillStyle=shotgun?'#4b3827':'#242a2c';ctx.fillRect(-stock,-2,stock+length,4);
@@ -27895,7 +27908,7 @@ function buildSpriteRoomEntries(){
   }
   for(const id of ['knife','armingSword','longsword'])add('근접무기 / MELEE',meleePickupName(id),()=>spriteRoomWorld(()=>drawTestLongswordPickup({x:0,y:0,weaponId:id})));
   for(const ammo of AMMO_TYPES)add('탄약 / AMMO',ammo.name||ammo.id,()=>drawWorkbenchCartridge(0,0,12,4,ammo));
-  for(const type of ['pistol22','smg22','rifle556','rifle556Short10','rifle762','rifle762Banana30','drum762','box12','drum12','lmg556'])add('탄창 / MAGAZINES',type,()=>drawMagazineLocal(0,0,0,1,type));
+  for(const type of ['pistol22','smg22','smg9','rifle556','rifle556Short10','rifle762','rifle762Banana30','drum762','box12','drum12','lmg556'])add('탄창 / MAGAZINES',type,()=>drawMagazineLocal(0,0,0,1,type));
   for(const id of ['revolver','heavyRevolver','governmentRevolver','pumpShotgun']){
     const def=WEAPON_BY_ID[id];
     add('탄창 / MAGAZINES',localizedWeaponName(def)+' · INVENTORY',()=>{
@@ -31509,7 +31522,7 @@ teamBox.append(teamFieldCanvas);
 const teamFields=document.createElement('div');
 teamFields.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px';teamBox.append(teamFields);
 const TEAM_CLASS_COST=[50,90,130,190,650,1800];
-const TEAM_WEAPON_COST={none:0,pistol:35,pistol9:40,revolver:45,heavyRevolver:65,governmentRevolver:70,plasmaPistol:220,sawedOff:90,smg:130,assaultRifle:180,semi556Rifle:170,battleRifle:210,auto762Rifle:210,lmg:320,lmg762:360,shotgun:170,pumpShotgun:190,semiShotgun:230,drumShotgun:330,grenadeLauncher:420};
+const TEAM_WEAPON_COST={none:0,pistol:35,pistol9:40,revolver:45,heavyRevolver:65,governmentRevolver:70,plasmaPistol:220,sawedOff:90,smg:130,smg9:155,assaultRifle:180,semi556Rifle:170,battleRifle:210,auto762Rifle:210,lmg:320,lmg762:360,shotgun:170,pumpShotgun:190,semiShotgun:230,drumShotgun:330,grenadeLauncher:420};
 const TEAM_MELEE_COST={none:0,knife:15,armingSword:55,longsword:80};
 function teamEquipmentCost(key,id){
   if(key==='melee')return TEAM_MELEE_COST[id]||0;
