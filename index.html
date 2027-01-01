@@ -5557,7 +5557,7 @@ function applyStoppingImpact(actor,projectile){
   // per-hit blunt impact and accumulated shock, including charged plasma.
 }
 function projectileObjectDamage(ammo){
-  return ammo.damage*((ammo.id==='shot'||ammo.id==='buckshot')?2:1);
+  return ammo.damage*((ammo.id==='shot'||ammo.id==='buckshot'||ammo.id==='slug')?2:1);
 }
 function fireProjectile(muzzleX,muzzleY,angle,ammo,range,owner='player',sourceRef=null,intent=null){
   // 발사 순간 판정을 끝내지 않고 실제 월드 좌표를 가진 탄환을 생성한다.
