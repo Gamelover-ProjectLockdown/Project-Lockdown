@@ -885,6 +885,7 @@ window.addEventListener('mousedown',event=>{
 },true);
 // 테스트장의 시야만 살짝 당긴다. HUD/인벤은 원래 해상도로 그려 글자가 뭉개지지 않는다.
 const SANDBOX_CAMERA_ZOOM=1.32;
+const TEAM_SIGHT_SCALE=2;
 let WORLD_W=7200,WORLD_H=4800;
 
 // Lighting rays extend past the visible square.
@@ -4521,7 +4522,7 @@ function updatePlayerAimCamera(dt){
   if(teamSandbox.active&&player.battleTeam&&!teamSandbox.editing){
     if(player.hp<=0)return;
     const view=teamViewport();
-    teamSandbox.zoom=currentSandboxCameraZoom();
+    teamSandbox.zoom=view.w/(2*teamPlayerSightReach());
     camera.x+=(player.x-view.w/(2*teamSandbox.zoom)-camera.x)*follow;
     camera.y+=(player.y-view.h/(2*teamSandbox.zoom)-camera.y)*follow;
     clampTeamCamera();
@@ -4533,7 +4534,7 @@ function updatePlayerAimCamera(dt){
 }
 
 function forwardStraightSightReach(angle=player.angle){
-  const half=GAME_VIEW_SIZE*.5/currentSandboxCameraZoom();
+  const half=GAME_VIEW_SIZE*.5/currentSandboxCameraZoom()*(teamSandbox.active?TEAM_SIGHT_SCALE:1);
   return half/Math.max(Math.abs(Math.cos(angle)),Math.abs(Math.sin(angle)));
 }
 
@@ -28620,7 +28621,7 @@ function drawWinterPrompt(){
  const d=nearbyWinterDoor(),wood=d?null:aimedWinterWood();
  if(!d&&!wood)return;
  const ko=uiLanguage==='ko',label=(d?(d.open?(ko?'[F] 닫기':'[F] CLOSE'):(ko?'[F] 열기':'[F] OPEN')):'')+
-   (d?.metal?(ko?'    셔터':'    SHUTTER'):(ko?'    내구도 ':'    HP ')+Math.ceil((d||wood).hp)+'/'+(d?150:WINTER_FURNITURE_HP));
+   (d?.metal?(ko?'    셔터':'    SHUTTER'):(ko?'    내구도 ':'    HP ')+Math.ceil((d||wood).hp)+'/'+(d?150:winterPropMaxHp(wood)));
  ctx.save();ctx.fillStyle='rgba(12,22,30,.92)';ctx.fillRect(W/2-144,H-91,288,29);
  ctx.fillStyle='#ffdf9a';ctx.font='bold 13px monospace';ctx.textAlign='center';ctx.fillText(label,W/2,H-72);ctx.restore();
 }
@@ -28639,6 +28640,8 @@ const whiteoutFires=[[740,7380],[1540,6960],[2010,6060],[3440,5870],[4690,6070],
  [1630,1930],[3150,2270],[4630,1950],[6370,2180],[7440,1430]];
 const winterScenery=[],winterDoors=[],winterTracks=[];
 const WINTER_FURNITURE_HP=300;
+const WINTER_PARTITION_HP=2000;
+function winterPropMaxHp(p){return p.kind==='partition'?WINTER_PARTITION_HP:WINTER_FURNITURE_HP;}
 const winterStages=[];
 let stageApproach=null,stageHold=0;
 function updateStageStep(dx,dy,dt){
@@ -29167,7 +29170,7 @@ function setupWhiteout(geometryOnly=false){
      for(let i=0;i<count;i++){
       const start=Math.round(len*i/count),span=Math.round(len*(i+1)/count)-start;
       const wall=labWall(left+(vertical?0:start),top+(vertical?start:0),vertical?a:span,vertical?span:b);
-      const section={kind:'partition',x:wall.x,y:wall.y,w:wall.w,h:wall.h,wall,hp:WINTER_FURNITURE_HP};
+      const section={kind:'partition',x:wall.x,y:wall.y,w:wall.w,h:wall.h,wall,hp:WINTER_PARTITION_HP};
       wall.winterProp=section;
       winterScenery.push(section);
      }
@@ -29763,10 +29766,11 @@ function drawWinterBreakables(viewWidth=W,viewHeight=H){
   if(hp===null||x+w+48<camera.x||y+h+48<camera.y||x>camera.x+viewWidth+48||y>camera.y+viewHeight+48)continue;
   if(hp>0){
    paintWinterProp(ctx,p);
-   if(hp<WINTER_FURNITURE_HP&&kind!=='glass'){
+   const maxHp=winterPropMaxHp(p);
+   if(hp<maxHp&&kind!=='glass'){
     ctx.save();ctx.translate(x,y);
     if(labElapsed-p.hitAt<.09){ctx.fillStyle='#ffe3aa42';ctx.fillRect(0,0,w,h);}
-    drawWinterCracks(ctx,w,h,1-hp/WINTER_FURNITURE_HP,x+y);
+    drawWinterCracks(ctx,w,h,1-hp/maxHp,x+y);
     ctx.restore();
    }
    continue;
