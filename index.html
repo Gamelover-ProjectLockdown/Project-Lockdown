@@ -198,7 +198,7 @@ window.addEventListener('keydown',event=>{
     event.preventDefault();event.stopImmediatePropagation();return;
   }
   if(handleSimulationConsoleKey(event))return;
-  if(event.code==='KeyF'&&!event.repeat&&labActive&&activeFacilityMap==='whiteout'&&gameStarted&&
+  if(event.code==='KeyF'&&!event.repeat&&inWinterWorld()&&gameStarted&&
      !gamePaused&&!inventory.open&&!consumption.active&&!player.injection?.active&&player.hp>0&&changeWinterDoor(nearbyWinterDoor())){
     event.preventDefault();event.stopImmediatePropagation();return;
   }
@@ -1121,7 +1121,19 @@ Object.assign(WEAPON_BY_ID.grenadeLauncher,{muzzleX:25,gunX:11,primaryGrip:{x:-1
 // anchor because related weapons share their original definition objects.
 for(const def of WEAPON_DEFS){
   def.primaryGrip={...def.primaryGrip,y:def.primaryGrip.y*.3};
-  if(def.revolver)def.primaryGrip.x=-3.4*(def.spriteScale||1);
+  if(def.revolver){
+    const scale=def.spriteScale||1;
+    def.primaryGrip.x=-3.4*scale;
+    def.supportGrip={x:def.primaryGrip.x+.8,y:-1.65*scale};
+  }
+}
+// Preserve the automatic pistol's wrist path as the sprite pivots and changes size.
+function alignRevolverSprite(pose,def){
+  const ref=WEAPON_BY_ID.pistol;
+  const dx=ref.primaryGrip.x-def.primaryGrip.x,dy=ref.primaryGrip.y-def.primaryGrip.y;
+  const c=Math.cos(pose.turn),s=Math.sin(pose.turn);
+  pose.gunX+=ref.gunX-def.gunX+dx*c-dy*s;
+  pose.gunY+=dx*s+dy*c;
 }
 // Toughness and stopping power are independent of health and damage.
 // Shotgun power is per pellet; the weapon bonus belongs to one shell, not every pellet.
@@ -4605,6 +4617,7 @@ function pistolPoseAt(progress){
       pistolLow*15+sprintShot*2.2+
       contactTurn*(guardWeaponContextActor?0:weaponWallFoldSide(def))
   };
+  if(def.revolver)alignRevolverSprite(pose,def);
   if(guardWeaponContextActor)pose.gunY*=1-contactTurn*.74;
   if(def.id==='sawedOff'&&!handling&&!dual){
     // The short double barrel is held with both hands on the right shoulder
@@ -5516,6 +5529,7 @@ function fireProjectile(muzzleX,muzzleY,angle,ammo,range,owner='player',sourceRe
     shotId:intent?.id||++impactShotSerial,headTarget:intent?.target||null,headshot:false,damageScale:intent?.damageScale??1,
     weaponId:intent?.weaponId||sourceRef?.weaponState?.weaponId||sourceRef?.pistolState?.weaponId||(owner==='player'?currentWeaponDef().id:null),
     stoppingPower:(ammo.stoppingPower||0)+(intent?.bonus||0)*(isRifleAPAmmo(ammo.id)?.5:1),
+    woodTarget:owner==='player'&&inWinterWorld()?aimedWinterWood():null,
     reflectedBySword:false
   });
   projectile.systemPayload=SystemCombat.payload(ammo.id,intent?.weaponId||sourceRef?.weaponState?.weaponId||sourceRef?.pistolState?.weaponId||'pistol',intent?.pellets||1);
@@ -5723,7 +5737,11 @@ function updateProjectiles(dt){
     const uy=Math.sin(projectile.angle);
 
     // A ray ending exactly on a wall used to look identical to an unobstructed ray.
-    const obstacleDistance=castObstacleRay(projectile.x,projectile.y,projectile.angle,step+.01,true);
+    const winter=inWinterWorld();
+    const trace=winter?winterImpactTrace(projectile.x,projectile.y,ux,uy,step+.01,false):null;
+    const solidDistance=trace?trace.distance:castObstacleRay(projectile.x,projectile.y,projectile.angle,step+.01,true);
+    const wood=projectile.woodTarget;
+    const obstacleDistance=wood?.hp>0?rayRectDistance(projectile.x,projectile.y,ux,uy,wood,solidDistance):solidDistance;
     const wallHit=obstacleDistance<=step+.00001;
     let distance=wallHit?Math.min(step,obstacleDistance):step;
     let target=null;
@@ -5849,8 +5867,16 @@ function updateProjectiles(dt){
     projectile.x+=ux*distance;
     projectile.y+=uy*distance;
     projectile.remaining-=distance;
-    if(wallHit&&!target&&!transmitterTarget&&!swordDeflection&&labActive&&activeFacilityMap==='whiteout')
-      damageWinterDoor(winterDoorAt(projectile.x,projectile.y,1),ammo.damage);
+    if(winter&&ammo.id==='tracer'&&winterOil.length)
+      checkWinterOil(previousX,previousY,projectile.x,projectile.y);
+    if(trace?.panes)for(const [pane,at] of trace.panes)if(at<=distance)damageWinterSurface(pane,1);
+    if(wallHit&&!target&&!transmitterTarget&&!swordDeflection&&trace){
+      if(obstacleDistance<solidDistance){
+        if(wood.oilDrum&&!wood.leaked)spillWinterOil(wood);
+        damageWinterWood(wood,ammo.damage*.25);
+      }
+      else damageWinterSurface(trace.wall,trace.wall?.winterProp?.kind==='fence'?ammo.damage*.25:ammo.damage);
+    }
     emitBulletAirWake(previousX,previousY,projectile.x,projectile.y,ammo);
 
     if(ammo.id==='tracer'){
@@ -6937,6 +6963,7 @@ function settleWeaponStateForRespawn(state){
     if(index>=0)inventory.magazines.splice(index,1);
     state.magazine=state.reloadMagazine;
   }
+  if(!state.chamberRound&&state.pumpPortShell)state.chamberRound=state.pumpPortShell;
   if(!state.chamberRound&&state.magazine?.rounds.length)state.chamberRound=state.magazine.rounds.pop();
   state.reloadMagazine=null;state.reloadRetainedMagazine=null;
   state.reloading=false;state.reloadElapsed=0;state.reloadCommitted=false;state.reloadDiscarded=false;
@@ -9574,7 +9601,9 @@ function updateWeaponStateCore(dt){
         const ammoId=pistol.pumpPortAmmoId;
         const insertAt=pistol.pumpPortWasOpen?.50:.55;
         const forwardAt=pistol.pumpPortWasOpen?.67:.72;
-        if(pistol.reloadElapsed>=reloadTime*insertAt&&!pistol.pumpPortShell&&
+        // The port empties again before this animation ends. Debit only once per stroke.
+        if(pistol.reloadElapsed>=reloadTime*insertAt&&pistol.reloadShellsLoaded===0&&
+          !pistol.pumpPortShell&&!pistol.chamberRound&&
           (inventory.loose[ammoId]||0)>0){
           inventory.loose[ammoId]--;
           pistol.pumpPortShell=ammoId;
@@ -10792,7 +10821,8 @@ function updateGrenadeFragments(dt){
     // Fast initial flight, then a short landing/skid rather than a long glide.
     const travelLimit=f.lever?Infinity:(f.maxDistance||f.range*1.2);
     const step=Math.min(f.speed*dt,Math.max(0,travelLimit-f.distance)),ux=Math.cos(f.angle),uy=Math.sin(f.angle);
-    let distance=castObstacleRay(f.x,f.y,f.angle,step,true),target=null;
+    const trace=inWinterWorld()?winterImpactTrace(f.x,f.y,ux,uy,step,true):null;
+    let distance=trace?trace.distance:castObstacleRay(f.x,f.y,f.angle,step,true),target=null;
     const wallHit=distance<step;
     let swordDeflection=false;
     if(swordSweep&&!f.lever&&!f.spent&&!f.reflectedBySword&&
@@ -10832,7 +10862,10 @@ function updateGrenadeFragments(dt){
       f.x+=Math.cos(f.angle)*3;f.y+=Math.sin(f.angle)*3;
     }
     else if(target){damageGrenadeActor(target,grenadeFragmentDamage(f),f.angle,f.x,f.y,true,f.blastVictims,f.source||player);f.spent=true;f.speed*=.2;}
-    else if(wallHit){f.spent=true;f.speed*=.18;f.angle+=Math.PI+(Math.random()-.5)*.7;}
+    else if(wallHit){
+      if(trace)damageWinterSurface(trace.wall,grenadeFragmentDamage(f));
+      f.spent=true;f.speed*=.18;f.angle+=Math.PI+(Math.random()-.5)*.7;
+    }
     if(f.speed<(f.lever?7:55)||f.distance>=travelLimit-.01||f.age>(f.lever?4:2)){
       bakeGrenadeFragment(f);grenadeFragments.splice(i,1);
     }
@@ -11104,6 +11137,7 @@ function detonateGrenade(g){
     const angle=Math.atan2(actor.y-g.y,actor.x-g.x);
     damageGrenadeActor(actor,damage,angle,actor.x,actor.y,false,null,g.source||player);
   }
+  if(inWinterWorld())damageWinterBlast(g,radius);
   if(gunAudioContext){
     const audio=gunAudioContext,now=audio.currentTime,duration=.45;
     const buffer=audio.createBuffer(1,Math.ceil(audio.sampleRate*duration),audio.sampleRate);
@@ -11115,6 +11149,13 @@ function detonateGrenade(g){
     source.connect(filter).connect(gain).connect(masterGainNode);source.start(now);
     source.onended=()=>{source.disconnect();filter.disconnect();gain.disconnect();};
   }
+}
+function thrownItemBlocked(x,y){
+  const hit=testRoomCircleWall(x,y,3,true);
+  if(hit?.winterProp?.kind!=='glass')return !!hit;
+  damageWinterWood(hit.winterProp,1);
+  // The same step may overlap the solid jamb beside the pane.
+  return circleTouchesTestRoomWall(x,y,3,true);
 }
 function updateGrenades(dt){
   updateGrenadeFragments(dt);
@@ -11187,8 +11228,8 @@ function updateGrenades(dt){
     }
     const steps=Math.max(1,Math.ceil(Math.hypot(g.vx,g.vy)*dt/4)),step=dt/steps;
     for(let j=0;j<steps;j++){
-      if(circleTouchesTestRoomWall(g.x+g.vx*step,g.y,3,true))g.vx*=-.42;else g.x+=g.vx*step;
-      if(circleTouchesTestRoomWall(g.x,g.y+g.vy*step,3,true))g.vy*=-.42;else g.y+=g.vy*step;
+      if(g.vx&&thrownItemBlocked(g.x+g.vx*step,g.y))g.vx*=-.42;else g.x+=g.vx*step;
+      if(g.vy&&thrownItemBlocked(g.x,g.y+g.vy*step))g.vy*=-.42;else g.y+=g.vy*step;
     }
     const drag=Math.exp(-dt*(g.age<.8?.15:7));g.vx*=drag;g.vy*=drag;
     const speed=Math.hypot(g.vx,g.vy);
@@ -14698,11 +14739,6 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
       primaryHand=lerpPoint({x:-3,y:9},weaponPickupPose.primaryHand,weaponPickupPose.reach);
     }
   }
-  if(def.singleAction&&guardWeaponContextActor&&!pistol.reloading&&!weaponSwitch.active&&!pistolAttackActive){
-    const phase=clamp((pistol.singleActionElapsed||0)/def.fireDelay,0,1);
-    const cockPulse=Math.sin(Math.PI*smoothStep01(phase));
-    primaryHand={x:primaryHand.x-1.6*cockPulse,y:primaryHand.y-1.8*cockPulse};
-  }
   if(gunMeleeActive){
     const shoulders=playerShoulders();
     const compact=gunMeleeCompactBlend();
@@ -14721,6 +14757,15 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
     if(supportReach>limit){
       const t=limit/supportReach;
       supportHand={x:shoulders.support.x+sx*t,y:shoulders.support.y+sy*t};
+    }
+  }
+  if(!guardWeaponContextActor){
+    for(const s of [pistolMelee,smgMelee,rifleMelee,shotgunMelee]){
+      if(!s.attack||!s.hitDone||!s.wallReturn)continue;
+      const pull=3.5*wallKick(s.wallReturn.time);
+      pose.gunX-=pull;
+      primaryHand={...primaryHand,x:primaryHand.x-pull};
+      supportHand={...supportHand,x:supportHand.x-pull};
     }
   }
   return{
@@ -14959,6 +15004,10 @@ if(rig.rifleMeleeSideView>0&&['battleRifle','auto762Rifle','lmg762','assaultRifl
     ctx.save();ctx.globalAlpha*=rig.weaponAlpha===undefined?1:rig.weaponAlpha;
     const h=rig.primaryHand;
     ctx.translate(h.x,h.y);ctx.rotate(pose.turn);
+    if(def.revolver){
+      const wrap=clamp(def.spriteScale||1,1,1.22);
+      ctx.scale(wrap,wrap);
+    }
     ctx.fillStyle='#b47e60';ctx.fillRect(-1.5,-1.0,2.8,2.6);
     ctx.fillStyle='#d19a76';ctx.fillRect(-1.3,-.85,2.4,.65);
     ctx.fillStyle='#94664f';ctx.fillRect(-1.5,.35,2.8,.45);
@@ -16849,6 +16898,12 @@ function dropSimulationEnemyInventory(enemy){
   let weaponIndex=0;
   for(const weaponState of weaponStates){
     if(weaponState.noEquipment)continue;
+    if(weaponState.pumpPortShell&&!weaponState.chamberRound){
+      weaponState.chamberRound=weaponState.pumpPortShell;
+      weaponState.pumpPortShell=null;
+      weaponState.pumpPortLoad=false;
+      weaponState.pumpActionOpen=false;
+    }
     weaponState.reloading=false;weaponState.reloadElapsed=0;weaponState.reloadMagazine=null;weaponState.reloadRetainedMagazine=null;
     weaponState.reloadCommitted=false;weaponState.reloadDiscarded=false;weaponState.shotCycles=[];
     weaponState.recoil=0;weaponState.recoilVelocity=0;weaponState.muzzleFlash=0;
@@ -16879,14 +16934,14 @@ Object.assign(simulationControl,companionTypeDefaults(simulationControl.typeInde
 const COMPANION_CONSOLE={x:SIMULATION_RANGE.x-100,y:SIMULATION_RANGE.y+130};
 const SIMULATION_CLEANUP_CONSOLE={x:SIMULATION_RANGE.consoleX+130,y:SIMULATION_RANGE.consoleY};
 const COMPANION_PRIMARY_IDS=['none','smg','assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762','pumpShotgun','shotgun','grenadeLauncher'];
-const TEAM_FIELD_W=WORLD_W/Math.SQRT2,TEAM_FIELD_H=WORLD_H/Math.SQRT2;
+let TEAM_FIELD_W=WORLD_W/Math.SQRT2,TEAM_FIELD_H=WORLD_H/Math.SQRT2;
 const teamBattleRoster={blue:[],red:[]};
 const teamBudgetLimits={blue:null,red:null};
 let teamBudgetBlocked=null;
 function teamHasBudget(team,cost){
   return teamBudgetLimits[team]===null||teamBattleCost(team)+cost<=teamBudgetLimits[team];
 }
-const teamSandbox={active:false,objects:[],slots:Array(6).fill(null),playerSlot:null,selectedSlot:0,tool:'unit',colliders:null,deadCamera:null,previewPlayerGear:null};
+const teamSandbox={active:false,mapId:'field',baseWalls:[],layouts:new Map(),openRoofs:new Set(),objects:[],slots:Array(6).fill(null),playerSlot:null,selectedSlot:0,tool:'unit',colliders:null,deadCamera:null,previewPlayerGear:null};
 const placedTeamActors=new Map();
 function teamPlayerPlacement(){
   for(const team of ['blue','red']){
@@ -16971,13 +17026,14 @@ function teamUnitTouchesObject(x,y,object,radius=TEAM_UNIT_PLACEMENT_RADIUS){
 }
 function teamUnitPlacementClear(x,y,ignoreUnit=null){
   if(x<36||x>TEAM_FIELD_W-36||y<36||y>TEAM_FIELD_H-36)return false;
+  if(teamSandbox.baseWalls.some(w=>teamUnitTouchesObject(x,y,w)))return false;
   if(teamSandbox.objects.some(object=>teamUnitTouchesObject(x,y,object)))return false;
   return ![...teamBattleRoster.blue,...teamBattleRoster.red].some(unit=>
     unit!==ignoreUnit&&(unit.x-x)**2+(unit.y-y)**2<30**2);
 }
 function teamObjectPlacementClear(object,ignoreObject=null){
   if(object.x<0||object.y<0||object.x+object.w>TEAM_FIELD_W||object.y+object.h>TEAM_FIELD_H)return false;
-  if(teamSandbox.objects.some(other=>other!==ignoreObject&&
+  if([...teamSandbox.baseWalls,...teamSandbox.objects].some(other=>other!==ignoreObject&&
     object.x<other.x+other.w&&object.x+object.w>other.x&&
     object.y<other.y+other.h&&object.y+object.h>other.y))return false;
   return ![...teamBattleRoster.blue,...teamBattleRoster.red].some(unit=>
@@ -19402,6 +19458,18 @@ function knifeMotionPose(){
 }
 
 function updateKnifePoseMotion(dt){
+  const r=knifeState.wallReturn;
+  if(knifeState.attack&&knifeState.hitDone&&r){
+    const t=smoothStep01(clamp(knifeState.elapsed/.2,0,1)),kick=wallKick(knifeState.elapsed);
+    knifeState.poseHand=lerpPoint(r.hand,{x:9.8,y:-2.8},t);
+    knifeState.poseHand.x-=4*kick;
+    knifeState.poseAngle=knifeAngleLerp(r.angle,-.04,t)-.32*kick;
+    knifeState.poseBodyTurn=r.bodyTurn*(1-t);
+    knifeState.queuedCombo=false;
+    constrainKnifeWallPose();
+    return;
+  }
+  knifeState.wallReturn=null;
   const target=knifeTargetPose();
   if(!knifeState.poseReady){
     knifeState.poseHand={x:target.hand.x,y:target.hand.y};
@@ -19426,7 +19494,7 @@ function constrainKnifeWallPose(){
   const blade=knifeWorldBlade(candidate);
   let contact=longswordBladeWallContact(blade,1.25);
   // Sweep the whole blade, including movement/turning between frames.
-  if(!contact&&previous){
+  if(!contact&&previous&&Math.hypot(blade.base.x-previous.base.x,blade.base.y-previous.base.y)<80){
     const distance=Math.max(Math.hypot(blade.base.x-previous.base.x,blade.base.y-previous.base.y),
       Math.hypot(blade.tip.x-previous.tip.x,blade.tip.y-previous.tip.y));
     const steps=Math.max(1,Math.ceil(distance/1.5));
@@ -19437,10 +19505,14 @@ function constrainKnifeWallPose(){
   }
   if(contact){
     if(knifeState.attack&&!knifeState.hitDone){
-      damageWinterDoor(contact.wall.winterDoor,25);
+      if(knifeState.attack==='combo'&&damageWinterSurface(contact.wall,25)){
+        knifeState.wallSafePose=candidate;knifeState.wallSafeBlade=blade;
+        return;
+      }
       knifeState.hitDone=true;knifeState.queuedCombo=false;
       knifeState.pendingHeadContact=null;knifeState.parryWindow=0;
-      knifeState.elapsed=Math.max(knifeState.elapsed,knifeState.duration*.72);
+      knifeState.elapsed=0;knifeState.duration=.2;
+      knifeState.wallReturn=knifeState.wallSafePose||candidate;
       if(heldWeaponContact.wallFlash<=0)sparkHeldWeaponContact(contact.sample.x,contact.sample.y);
     }
     // Keep hand and blade together: retract the hand, then fold the blade clear.
@@ -20378,6 +20450,46 @@ function gunMeleePathClear(actor,point){
   return !MELEE_SANDBOX_COLLIDERS.some(wall=>
     rayRectDistance(actor.x,actor.y,ux,uy,wall,distance)<distance-1.5);
 }
+// Contact may land inside a thin pane at one tick and beyond it at the next.
+// Resolve the first surface only, using the current attack's animated reach.
+function wallKick(t){
+  return t<.055?smoothStep01(t/.055):1-smoothStep01(clamp((t-.055)/.145,0,1));
+}
+function updateWallReturn(s,dt){
+  if(guardWeaponContextActor)return false;
+  if(!s.wallReturn||!s.hitDone){s.wallReturn=null;return false;}
+  const r=s.wallReturn;
+  r.time+=dt;
+  s.elapsed=r.impact*(1-smoothStep01(clamp(r.time/.2,0,1)));
+  if(r.time>=.2){
+    s.attack=null;s.elapsed=0;s.hitDone=false;s.wallReturn=null;
+    s.queuedNext=s.queuedSecond=false;
+  }
+  return true;
+}
+function winterMeleeContact(state,point,radius,damage){
+  if(guardWeaponContextActor||state.hitDone)return false;
+  const dx=point.x-player.x,dy=point.y-player.y,len=Math.hypot(dx,dy);
+  if(len<.01||dx*Math.cos(player.angle)+dy*Math.sin(player.angle)<=0)return false;
+  const ux=dx/len,uy=dy/len;
+  let nearest=len+radius,hit=null;
+  for(const w of winterNearbyWalls(player.x,player.y,point.x,point.y,radius)){
+    const d=rayRectDistance(player.x,player.y,ux,uy,w,nearest);
+    if(d<nearest){nearest=d;hit=w;}
+    else if(!hit&&circleRectOverlap(point.x,point.y,radius,w))hit=w;
+  }
+  if(!hit)return false;
+  state.hitDone=true;
+  if(damageWinterSurface(hit,damage))return true;
+  if(state===meleeState){
+    meleeMotion.extensionVelocity=-Math.max(5,meleeMotion.extension*14);
+    meleeMotion.bodyTurnVelocity=-meleeMotion.bodyTurn*14;
+    state.elapsed=Math.max(state.elapsed,state.duration*.78);
+    state.queuedAttack=null;state.wallReturn=true;
+  }else state.wallReturn={impact:state.elapsed,time:0};
+  if(heldWeaponContact.wallFlash<=0)sparkHeldWeaponContact(player.x+ux*nearest,player.y+uy*nearest);
+  return true;
+}
 function firstGunMeleeTarget(actor,point,radius){
   const target=firstTouchedMeleeDummy(point.x,point.y,radius);
   return target&&gunMeleePathClear(actor,point)&&gunMeleePathClear(actor,target)?target:null;
@@ -20417,14 +20529,15 @@ function tryPistolMeleeHit(){
     :rig.supportHand;
   const point=pistolMeleeWorldPoint(local);
   const target=pistolMeleeContactTarget(point,magazine);
-  if(!target)return;
-  pistolMelee.hitDone=true;
   const revolver=currentWeaponDef().revolver;
   const plasma=currentWeaponDef().plasma;
-  damageMeleeDummy(
-    magazine
+  const amount=magazine
       ?(revolver?90:pistolMelee.magazineDamage)
-      :(revolver?8:(plasma?5:pistolMelee.palmDamage)),
+      :(revolver?8:(plasma?5:pistolMelee.palmDamage));
+  if(!target){winterMeleeContact(pistolMelee,point,magazine?4.8:4.7,amount);return;}
+  pistolMelee.hitDone=true;
+  damageMeleeDummy(
+    amount,
     player.bodyAngle,point.x,point.y,
     magazine?null:2,magazine?'blunt':'shove',target
   );
@@ -20441,6 +20554,7 @@ function tryPistolMeleeHit(){
 function updatePistolMelee(dt){
   pistolMelee.secondWindow=Math.max(0,pistolMelee.secondWindow-dt);
   if(!pistolMelee.attack)return;
+  if(updateWallReturn(pistolMelee,dt))return;
   pistolMelee.elapsed+=dt;
   if(pistolMelee.attack==='magazine'){
     // 1타에 밀린 상대를 놓치지 않도록 오른팔 신전과 함께 짧게 따라 들어간다.
@@ -20482,6 +20596,7 @@ function smgBodyTouchesDummy(rig){
     const point=smgMeleeWorldPoint(gunPoint(rig.pose,gunX,0));
     const target=firstGunMeleeTarget(player,point,4.2);
     if(target)return{point,target};
+    if(winterMeleeContact(smgMelee,point,4.2,smgMelee.bodyPushDamage))return null;
   }
   return null;
 }
@@ -20502,6 +20617,7 @@ function trySmgMeleeHit(){
     const muzzle=smgMeleeWorldPoint(gunPoint(rig.pose,currentWeaponDef().muzzleX,0));
     target=firstGunMeleeTarget(player,muzzle,4.3);
     if(target)point=muzzle;
+    else winterMeleeContact(smgMelee,muzzle,4.3,smgMelee.muzzleDamage);
   }
   if(!target)return;
   smgMelee.hitDone=true;
@@ -20521,6 +20637,7 @@ function trySmgMeleeHit(){
 function updateSmgMelee(dt){
   smgMelee.secondWindow=Math.max(0,smgMelee.secondWindow-dt);
   if(!smgMelee.attack)return;
+  if(updateWallReturn(smgMelee,dt))return;
   smgMelee.elapsed+=dt;
   if(smgMelee.attack==='bodyPush'){
     // 총몸을 가로세운 직후부터 회수 직전까지만 몸 전체가 짧게 따라 들어간다.
@@ -20596,17 +20713,22 @@ function tryRifleMeleeHit(){
     target=firstGunMeleeTarget(player,contact.point,contact.radius);
     return!!target;
   });
-  if(!target)return;
+  const pumpMultiplier=['pumpShotgun','shotgun'].includes(currentWeaponDef().id)?1.28:1;
+  const lmgMultiplier=currentWeaponDef().id==='lmg'?1.38:1;
+  const amount=Math.round(
+      (strike?rifleMelee.stockDamage:(sweep?rifleMelee.sweepDamage:rifleMelee.muzzleDamage))*
+      pumpMultiplier*lmgMultiplier
+    );
+  if(!target){
+    if(contactPoints.some(c=>winterMeleeContact(rifleMelee,c.point,c.radius,amount)))
+      rifleMelee.hitAtElapsed=strike?rifleMelee.elapsed:-1;
+    return;
+  }
   const point=touched.point;
   rifleMelee.hitDone=true;
   rifleMelee.hitAtElapsed=strike?rifleMelee.elapsed:-1;
-  const pumpMultiplier=['pumpShotgun','shotgun'].includes(currentWeaponDef().id)?1.28:1;
-  const lmgMultiplier=currentWeaponDef().id==='lmg'?1.38:1;
   damageMeleeDummy(
-    Math.round(
-      (strike?rifleMelee.stockDamage:(sweep?rifleMelee.sweepDamage:rifleMelee.muzzleDamage))*
-      pumpMultiplier*lmgMultiplier
-    ),
+    amount,
     player.angle,point.x,point.y,null,'blunt',target
   );
   if(target.hp>0){
@@ -20622,6 +20744,7 @@ function updateRifleMelee(dt){
   rifleMelee.secondWindow=Math.max(0,rifleMelee.secondWindow-dt);
   if(rifleMelee.secondWindow<=0)rifleMelee.nextWindowStep=0;
   if(!rifleMelee.attack)return;
+  if(updateWallReturn(rifleMelee,dt))return;
   rifleMelee.elapsed+=dt;
   if(rifleMelee.attack==='stockSweep'){
     const p=rifleMeleeProgress();
@@ -20712,7 +20835,7 @@ function tryShotgunMeleeHit(){
   // 180도 뒤집혀 전방을 향한 목재 손잡이 끝 한 곳만 판정점으로 쓴다.
   let point=shotgunMeleeWorldPoint(gunPoint(rig.pose,-9.5,0));
   const target=firstGunMeleeTarget(player,point,5.0);
-  if(!target)return;
+  if(!target){winterMeleeContact(shotgunMelee,point,5,shotgunMelee.damage);return;}
   shotgunMelee.hitDone=true;
   damageMeleeDummy(
     shotgunMelee.damage,
@@ -20730,6 +20853,7 @@ function tryShotgunMeleeHit(){
 function updateShotgunMelee(dt){
   shotgunMelee.recovery=Math.max(0,shotgunMelee.recovery-dt);
   if(!shotgunMelee.attack)return;
+  if(updateWallReturn(shotgunMelee,dt))return;
   shotgunMelee.elapsed+=dt;
   const p=shotgunMeleeProgress();
   if(p>=.50&&p<=.78){
@@ -20937,9 +21061,9 @@ function tryMeleeHit(previousFists=null,previousProgress=null){
   // 공격 범위나 시야각으로 맞히지 않는다. 화면에 그려진 해당 주먹의 좌표만 판정한다.
   const fist=isStraight?'rear':'lead';
   const fistRadius=isShove?4.6:isHook?4.5:comboBonus?4.9:4.25;
-  if(labActive&&activeFacilityMap==='whiteout'){
-    const hand=getMeleeFistWorldPos(fist),door=winterDoorAt(hand.x,hand.y,fistRadius);
-    if(door){damageWinterDoor(door,isShove?meleeState.shoveDamage:isHook?meleeState.hookDamage:isStraight?meleeState.straightDamage:meleeState.jabDamage);meleeState.hitDone=true;return;}
+  if(!guardWeaponContextActor){
+    const hand=getMeleeFistWorldPos(fist);
+    if(winterMeleeContact(meleeState,hand,fistRadius,isShove?meleeState.shoveDamage:isHook?meleeState.hookDamage:isStraight?meleeState.straightDamage:meleeState.jabDamage))return;
   }
   const hitLead=meleeFistHitsDummy(fist,fistRadius,previousFists?.[fist]);
   const hitRear=isShove&&meleeFistHitsDummy('rear',fistRadius,previousFists?.rear);
@@ -21016,6 +21140,8 @@ function updateMeleeState(dt,targetAngle){
     bodyTurnTarget=0;
   }
 
+  if(!meleeState.attack||!meleeState.hitDone)meleeState.wallReturn=false;
+  if(meleeState.wallReturn)extensionTarget=bodyTurnTarget=0;
   const extensionSpring=springMeleeValue(
     meleeMotion.extension,meleeMotion.extensionVelocity,extensionTarget,
     meleeState.attack==='jab'
@@ -22117,6 +22243,10 @@ function drawMeleeHud(){
   ctx.restore();
 }
 
+const SHOULDER_MAX_SPEED=440,SHOULDER_MAX_DAMAGE=200;
+function shoulderImpactDamage(speed){
+  return Math.round(SHOULDER_MAX_DAMAGE*clamp(speed/SHOULDER_MAX_SPEED,0,1));
+}
 const shoulderCharge={active:false,elapsed:0,cooldown:0,angle:0,hit:false,blocked:false,speed:0};
 function advanceShoulderImpactMotion(actor,dt){
   if(!(actor.shoulderImpactTime>0))return;
@@ -22151,6 +22281,7 @@ function beginShoulderCharge(bladeRush=false,fistRush=false){
     longswordState.charging=false;
   }
   shoulderCharge.doorHit=null;
+  shoulderCharge.furnitureHit=null;
   const rushHeadTarget=bladeRush?firearmImpactIntent('player',null).target:null;
   Object.assign(shoulderCharge,{active:true,bladeRush,fistRush,rushPower,fistPower,rushHeadTarget,blockedBy:null,blockedSpeed:0,swingStarted:false,elapsed:0,cooldown:bladeRush?0:.55,angle:player.bodyAngle,hit:false,blocked:false,speed:100});
   if(fistRush){meleeState.straightCharging=false;meleeState.straightCharge=0;player.sprinting=false;}
@@ -22167,12 +22298,13 @@ function updateShoulderCharge(dt){
   // Integrate momentum in small steps: launch, coast, then settle instead of an abrupt stop.
   let remaining=Math.min(dt,.1);
   const duration=s.bladeRush?(meleeState.weapon==='knife'?.48:.65):.42;
-  while(remaining>0&&s.elapsed<duration){
+  // Ignore floating-point remainders that cannot move the actor even one subpixel.
+  while(remaining>1e-9&&s.elapsed<duration){
     const step=Math.min(remaining,1/120);remaining-=step;s.elapsed+=step;
     if(s.blocked)s.speed=0;
     else if(s.hit)s.speed*=Math.exp(-16*step);
     else if(s.elapsed<.055)s.speed*=Math.exp(-5*step);
-    else if(s.elapsed<(s.bladeRush?.17:.19))s.speed=Math.min(s.bladeRush?480:440,s.speed+(s.bladeRush?8500:5800)*step);
+    else if(s.elapsed<(s.bladeRush?.17:.19))s.speed=Math.min(s.bladeRush?480:SHOULDER_MAX_SPEED,s.speed+(s.bladeRush?8500:5800)*step);
     else s.speed*=Math.exp(-(s.bladeRush?20:12)*step);
     if(s.speed<1||s.blocked)continue;
     const distance=s.speed*step,steps=Math.max(1,Math.ceil(distance/3));
@@ -22181,7 +22313,7 @@ function updateShoulderCharge(dt){
       const target=!s.bladeRush&&!s.fistRush&&!s.hit&&s.elapsed>.055&&s.elapsed<.34&&firstTouchedMeleeDummy(player.x+ux*14,player.y+uy*14,8);
       if(target?.hp>0&&!lineBlocked(player.x,player.y,target.x,target.y)){
         const impactSpeed=s.speed;
-        damageMeleeDummy(120,s.angle,target.x,target.y,5,'blunt',target,'shove');
+        damageMeleeDummy(Math.max(120,shoulderImpactDamage(impactSpeed)),s.angle,target.x,target.y,5,'blunt',target,'shove');
         // Momentum moves the target over several frames; no position jump on impact.
         const superSoldier=isSuperPhysiology(target);
         const impulse=superSoldier
@@ -22200,10 +22332,15 @@ function updateShoulderCharge(dt){
         s.hit=true;s.speed=Math.min(s.speed*.28,85);break;
       }
       const x=player.x,y=player.y;
-      if(labActive&&activeFacilityMap==='whiteout')winterChargeContact(ux*distance/steps,uy*distance/steps);
+      if(inWinterWorld())winterChargeContact(ux*distance/steps,uy*distance/steps);
       moveMeleeSandboxPlayer(ux*distance/steps,uy*distance/steps);
       if(Math.hypot(player.x-x,player.y-y)<distance/steps*.5){
         s.blockedBy=s.bladeRush?firstTouchedMeleeDummy(player.x+ux*14,player.y+uy*14,8):null;
+        if(circleTouchesTestRoomWall(x+ux*distance/steps,y+uy*distance/steps,player.r||PLAYER_RADIUS)){
+          const recoil=Math.min(96,s.speed*.25);
+          player.pushVelocityX=(player.pushVelocityX||0)-ux*recoil;
+          player.pushVelocityY=(player.pushVelocityY||0)-uy*recoil;
+        }
         s.blockedSpeed=s.speed;s.blocked=true;s.speed=0;break;
       }
     }
@@ -23239,7 +23376,7 @@ function drawTestBath(){
 const sandboxWallGrid=new Map();
 let sandboxWallGridCount=-1;
 let sandboxWallGridFirst=null,sandboxWallGridLast=null;
-function circleTouchesTestRoomWall(x,y,r,aboveLowObstacles=false){
+function ensureSandboxWallGrid(){
   const first=MELEE_SANDBOX_COLLIDERS[0],last=MELEE_SANDBOX_COLLIDERS[MELEE_SANDBOX_COLLIDERS.length-1];
   if(sandboxWallGridCount!==MELEE_SANDBOX_COLLIDERS.length||sandboxWallGridFirst!==first||sandboxWallGridLast!==last){
     sandboxWallGrid.clear();sandboxWallGridCount=MELEE_SANDBOX_COLLIDERS.length;
@@ -23253,10 +23390,16 @@ function circleTouchesTestRoomWall(x,y,r,aboveLowObstacles=false){
       }
     }
   }
+}
+function circleTouchesTestRoomWall(x,y,r,aboveLowObstacles=false){
+  return !!testRoomCircleWall(x,y,r,aboveLowObstacles);
+}
+function testRoomCircleWall(x,y,r,aboveLowObstacles){
+  ensureSandboxWallGrid();
   for(let cy=Math.floor((y-r)/128);cy<=Math.floor((y+r)/128);cy++){
     for(let cx=Math.floor((x-r)/128);cx<=Math.floor((x+r)/128);cx++){
       const bucket=sandboxWallGrid.get(cx+','+cy);
-      if(bucket)for(const wall of bucket)if(!(aboveLowObstacles&&wall.lowObstacle)&&circleRectOverlap(x,y,r,wall))return true;
+      if(bucket)for(const wall of bucket)if(!(aboveLowObstacles&&wall.lowObstacle)&&circleRectOverlap(x,y,r,wall))return wall;
     }
   }
   return false;
@@ -23538,10 +23681,19 @@ function longswordBladeWallContact(blade,radius=2.2){
   const dx=blade.tip.x-blade.base.x,dy=blade.tip.y-blade.base.y;
   const length=Math.max(.001,Math.hypot(dx,dy));
   const steps=Math.max(2,Math.ceil(length/1.6));
+  const nearby=inWinterWorld()
+    ?winterNearbyWalls(blade.base.x,blade.base.y,blade.tip.x,blade.tip.y,radius)
+    :MELEE_SANDBOX_COLLIDERS;
+  if(!nearby.length)return null;
+  // The raised backswing clears low furniture behind the actor. Solid walls still stop it.
+  const backswing=inWinterWorld()&&meleeState.weapon==='longsword'&&
+    (longswordState.charging||longswordState.attack&&!longswordState.hitDone);
+  const fx=backswing?Math.cos(player.angle):0,fy=backswing?Math.sin(player.angle):0;
   for(let i=0;i<=steps;i++){
     const t=i/steps;
     const sample={x:blade.base.x+dx*t,y:blade.base.y+dy*t,r:radius,t};
-    const wall=MELEE_SANDBOX_COLLIDERS.find(item=>circleRectOverlap(sample.x,sample.y,radius,item));
+    const behind=backswing&&(sample.x-player.x)*fx+(sample.y-player.y)*fy<0;
+    const wall=nearby.find(item=>!(behind&&item.lowObstacle)&&circleRectOverlap(sample.x,sample.y,radius,item));
     if(wall)return{sample,wall};
   }
   return null;
@@ -23635,8 +23787,8 @@ function updateHeldWeaponContacts(dt){
     if(wallContact){
       const hitX=wallContact.sample.x,hitY=wallContact.sample.y;
       if(heldWeaponContact.wallFlash<=0)sparkHeldWeaponContact(hitX,hitY);
-      if(longswordState.attack&&!longswordState.hitDone){
-        damageWinterDoor(wallContact.wall.winterDoor,activeSwordDamageProfile().slash);
+      if(longswordState.attack&&!longswordState.hitDone&&
+          !damageWinterSurface(wallContact.wall,activeSwordDamageProfile().slash)){
         longswordState.rebound=pose;
         longswordState.elapsed=0;
         longswordState.duration=.34;
@@ -24210,6 +24362,10 @@ function moveMeleeSandboxPlayer(dx,dy){
     }
   }
 
+  if(inWinterWorld()){
+    if(stageBlocksMove(nextX,player.y))nextX=player.x;
+    if(stageBlocksMove(nextX,nextY))nextY=player.y;
+  }
   const roomResolved=resolveTestRoomCircleMove(player,nextX,nextY,Math.min(r,10.5));
   player.x=clamp(roomResolved.x,r,WORLD_W-r);
   player.y=clamp(roomResolved.y,r,WORLD_H-r);
@@ -24467,6 +24623,7 @@ function simulationEnemyPistolPose(enemy){
     gunY:reloadBlend*5.2+
       (step*(.38+sprint*.72)+stride*sprint*.26)*aimSteady*sprintMotionScale,
     turn:normAngle(angle-enemy.bodyAngle)+reloadBlend*.48};
+  if(def.revolver)alignRevolverSprite(local,def);
   if(palmPulse>0){
     // 왼손 밀치기 중에도 오른손 권총은 기존 조준선 위에 둔다.
     // 옆구리로 숨기지 않고 정면에서 아주 조금만 가슴 쪽으로 회수한다.
@@ -27342,6 +27499,7 @@ render=function(){
   drawAirborneBloodDrops();
   drawAirborneBloodSprays();
   drawBarrelSmoke();
+  if(inWinterWorld())drawWinterCanopy();
   drawTestRoomLightingOverlay();
   drawSimulationRangeLightingOverlay();
   applySandboxCameraZoom();
@@ -27519,6 +27677,7 @@ update=function(dt){
   if(simulationControl.open){x=0;y=0;}
   if(player.hp<=0){x=0;y=0;}
   if(shoulderChargeLocksMovement()){x=0;y=0;}
+  if(inWinterWorld())updateStageStep(x,y,dt);
   const pickupHandling=magazinePickup.active||!!(weaponSwitch.active&&weaponSwitch.pickupSwap);
 
   player.moving=!!(x||y);
@@ -27960,6 +28119,9 @@ const facilityMaps={
 const linkedStage=new URLSearchParams(location.search).get('stage');
 let selectedFacilityMap=Object.hasOwn(facilityMaps,linkedStage)?linkedStage:'lab';
 let activeFacilityMap='lab';
+function inWinterWorld(){
+ return activeFacilityMap==='whiteout'&&(labActive||teamSandbox.active&&teamSandbox.mapId==='whiteout');
+}
 let labMode=Object.hasOwn(facilityMaps,linkedStage);
 const labLoadout={primary1:'none',primary2:'none',sidearm:'pistol',melee:'knife'};
 const labMenuStyle=document.createElement('style');labMenuStyle.textContent='#startPanel{max-height:calc(100dvh - 16px);overflow-x:hidden;overflow-y:auto}#startActions{flex-wrap:wrap}#startPanel:has(#labPreparation:not([hidden])){width:min(620px,92vw)}#labPreparation p{letter-spacing:0;margin-bottom:16px}';document.head.appendChild(labMenuStyle);
@@ -28245,6 +28407,13 @@ function labSafeSpawn(x,y,room){
  }
  throw Error('No safe laboratory spawn at '+x+','+y);
 }
+function drawDoorSplinters(c,len,width,age){
+ const spread=clamp(age*3.8,0,1);
+ for(let i=0;i<19;i++){
+  c.save();c.translate((i*31)%len,width/2+Math.sin(i*13)*(12+i*2)*spread);
+  c.rotate(i*spread);c.fillStyle=i%2?'#b48150':'#70482e';c.fillRect(-8,-2,9+i%11,3);c.restore();
+ }
+}
 function drawWinterDetails(){
  const last=winterTracks.at(-1);
  if(!gamePaused&&(!last||Math.hypot(last.x-player.x,last.y-player.y)>17)&&
@@ -28266,12 +28435,17 @@ function drawWinterDetails(){
    if(d.endHinge){ctx.translate(0,len);ctx.rotate(-Math.PI/2);}
    else{ctx.translate(width,0);ctx.rotate(Math.PI/2);}
   }else if(d.endHinge){ctx.translate(len,width);ctx.rotate(Math.PI);}
-  ctx.fillStyle='#45352b';ctx.fillRect(0,0,len,width);
+  ctx.fillStyle=d.metal?'#51595b':'#735745';ctx.fillRect(0,0,len,width);
+  ctx.fillStyle='#392f29';ctx.fillRect(0,0,len,1);ctx.fillRect(0,width-1,len,1);
   if(d.broken){
-   for(let i=0;i<19;i++){
-    const spread=Math.min(1,age*3.8);
-    ctx.save();ctx.translate((i*31)%len,width/2+Math.sin(i*13)*(12+i*2)*spread);
-    ctx.rotate(i*spread);ctx.fillStyle=i%2?'#b48150':'#70482e';ctx.fillRect(-8,-2,9+i%11,3);ctx.restore();
+   if(age<1/3.8)drawDoorSplinters(ctx,len,width,age);
+   else{
+    if(!d.rubble){
+     const tile=document.createElement('canvas');tile.width=len+32;tile.height=width+128;
+     const c=tile.getContext('2d');c.translate(16,64);drawDoorSplinters(c,len,width,1);
+     tile.addEventListener('contextrestored',()=>{d.rubble=null;});d.rubble=tile;
+    }
+    ctx.drawImage(d.rubble,-16,-64);
    }
   }else{
    const open=smoothStep01(d.progress);
@@ -28288,9 +28462,15 @@ function drawWinterDetails(){
 }
 function drawWinterPrompt(){
  if(inventory.open||gamePaused||player.hp<=0)return;
- const d=nearbyWinterDoor();if(!d)return;
- const ko=uiLanguage==='ko',label=(d.open?(ko?'[F] 닫기':'[F] CLOSE'):(ko?'[F] 열기':'[F] OPEN'))+
-   (ko?'    내구도 ':'    HP ')+Math.ceil(d.hp)+'/100';
+ if(stageApproach&&stageHold<.25){
+  ctx.save();ctx.fillStyle='#1a2028';ctx.fillRect(W/2-28,H/2+30,56,6);
+  ctx.fillStyle='#f1ce82';ctx.fillRect(W/2-27,H/2+31,54*stageHold/.25,4);ctx.restore();
+  return;
+ }
+ const d=nearbyWinterDoor(),wood=d?null:aimedWinterWood();
+ if(!d&&!wood)return;
+ const ko=uiLanguage==='ko',label=(d?(d.open?(ko?'[F] 닫기':'[F] CLOSE'):(ko?'[F] 열기':'[F] OPEN')):'')+
+   (d?.metal?(ko?'    셔터':'    SHUTTER'):(ko?'    내구도 ':'    HP ')+Math.ceil((d||wood).hp)+'/'+(d?150:WINTER_FURNITURE_HP));
  ctx.save();ctx.fillStyle='rgba(12,22,30,.92)';ctx.fillRect(W/2-144,H-91,288,29);
  ctx.fillStyle='#ffdf9a';ctx.font='bold 13px monospace';ctx.textAlign='center';ctx.fillText(label,W/2,H-72);ctx.restore();
 }
@@ -28301,19 +28481,49 @@ const whiteoutRooms=[
  ['HOUSE 09',1030,6180],['WORKSHOP',2260,6270],['HOUSE 10',3750,6190],['HOUSE 11',5030,6370],['HOUSE 12',6510,6140]
 ].map(([name,x,y],i)=>{
  const house=name.startsWith('HOUSE'),metal=['GARAGE','WORKSHOP'].includes(name);
- return {name,x,y,house,metal,w:house?794:1040,h:house?622:806,north:i>=10,gap:metal?198:92};
+ const plan=house?(Number(name.slice(-2))-1)%3:-1;
+ return {name,x,y,house,metal,plan,porches:[],w:house?794:1040,h:house?622:806,north:i>=10,gap:metal?198:92};
 });
 const whiteoutFires=[[740,7380],[1540,6960],[2010,6060],[3440,5870],[4690,6070],[6160,5870],[7220,5570],
  [1270,4230],[2110,3880],[3460,4150],[4370,3810],[5720,4240],[6850,3880],
  [1630,1930],[3150,2270],[4630,1950],[6370,2180],[7440,1430]];
 const winterScenery=[],winterDoors=[],winterTracks=[];
+const WINTER_FURNITURE_HP=300;
+const winterStages=[];
+let stageApproach=null,stageHold=0;
+function updateStageStep(dx,dy,dt){
+ let edge=null;
+ for(const s of winterStages){
+  const u=clamp(player.x,s.x,s.x+s.w)-player.x,v=clamp(player.y,s.y,s.y+s.h)-player.y;
+  if(Math.hypot(u,v)<=Math.max(12,dt*SHOULDER_MAX_SPEED+1)&&u*dx+v*dy>0){edge=s;break;}
+ }
+ if(edge!==stageApproach){stageHold=0;stageApproach=edge;}
+ if(edge){
+  const previous=stageHold;
+  stageHold=Math.min(.25,stageHold+dt);
+  if(previous<.25&&stageHold>=.25){
+   // Clear the lip in small collision-checked steps even at low frame rates.
+   const ux=Math.sign(clamp(player.x,edge.x,edge.x+edge.w)-player.x);
+   const uy=Math.sign(clamp(player.y,edge.y,edge.y+edge.h)-player.y);
+   for(let i=0;i<6;i++)moveMeleeSandboxPlayer(ux*2,uy*2);
+  }
+ }
+}
+function stageBlocksMove(x,y){
+ for(const s of winterStages){
+  if(s===stageApproach&&stageHold>=.25)continue;
+  if(player.x>=s.x&&player.x<=s.x+s.w&&player.y>=s.y&&player.y<=s.y+s.h)continue;
+  if(x>=s.x&&x<=s.x+s.w&&y>=s.y&&y<=s.y+s.h)return true;
+ }
+ return false;
+}
 let winterNextCrackle=0;
 const winterSounds=new Map();
 function playWinterSound(kind,volume){
  const ac=gunAudioContext;
  if(!ac||ac.state!=='running'||!masterGainNode||volume<.001)return;
  if(!winterSounds.has(kind)){
-  const breaking=kind==='break',fire=kind==='fire',metal=kind==='metal';
+  const glass=kind==='glass',breaking=kind==='break'||glass,fire=kind==='fire',metal=kind==='metal';
   const seconds=breaking?.43:metal?.35:fire?.085:.16;
   const buffer=ac.createBuffer(1,Math.ceil(seconds*ac.sampleRate),ac.sampleRate);
   const samples=buffer.getChannelData(0);
@@ -28323,7 +28533,7 @@ function playWinterSound(kind,volume){
    low+=.13*(noise-low);
    const envelope=Math.exp(-6*t/seconds);
    const tone=Math.sin(t*Math.PI*2*(metal?465:126));
-   samples[i]=fire?noise*envelope:breaking?
+   samples[i]=glass?((noise-low)*.38+Math.sin(t*16344)*.2+Math.sin(t*21404)*.13)*Math.exp(-t*12)*(.4+.6*Math.cos(t*88)**6):fire?noise*envelope:breaking?
     (low+noise*.3)*Math.exp(-t*6)*(.3+.7*Math.cos(t*57)**6):
     (low+(metal?.2:.45)*tone)*envelope;
   }
@@ -28342,21 +28552,109 @@ function updateWinterAudio(){
 }
 function winterDoor(x,y,w,h,metal=false){
  const wall=labWall(x,y,w,h);
- const d={x,y,w,h,metal,parts:[wall],hp:100,open:false,broken:false,changed:-1,progress:0,sign:-1};
+ const d={x,y,w,h,metal,parts:[wall],hp:metal?Infinity:150,open:false,broken:false,changed:-1,progress:0,sign:-1};
  wall.winterDoor=d;winterDoors.push(d);
 }
 function winterDoorDistance(d,x,y){
  return Math.hypot(x-clamp(x,d.x,d.x+d.w),y-clamp(y,d.y,d.y+d.h));
 }
+function winterPanel(d,t=d.progress){
+ const v=d.h>d.w,len=Math.max(d.w,d.h),width=Math.min(d.w,d.h);
+ const angle=d.sign*smoothStep01(t)*Math.PI/2+(v?Math.PI/2:0)+(d.endHinge?Math.PI:0);
+ return {cx:d.x+(v?width/2:d.endHinge?len:0),cy:d.y+(v?(d.endHinge?len:0):width/2),
+   ux:Math.cos(angle),uy:Math.sin(angle),x:0,y:-width/2,w:len,h:width};
+}
+function winterPanelRay(p,x,y,u,v,limit){
+ const dx=x-p.cx,dy=y-p.cy;
+ return rayRectDistance(dx*p.ux+dy*p.uy,dy*p.ux-dx*p.uy,u*p.ux+v*p.uy,v*p.ux-u*p.uy,p,limit);
+}
+function winterReachablePoint(x,y,ignore,throughGlass=false){
+ const dx=x-player.x,dy=y-player.y,len=Math.hypot(dx,dy);
+ if(len<.001)return true;
+ const ux=dx/len,uy=dy/len;
+ return !winterNearbyWalls(player.x,player.y,x,y).some(w=>!w.lowObstacle&&(!ignore||w.winterDoor!==ignore)&&
+   w.winterProp!==ignore&&!(throughGlass&&w.winterProp?.kind==='glass')&&rayRectDistance(player.x,player.y,ux,uy,w,len)<len-.01);
+}
 function nearbyWinterDoor(){
- let best=null,range=66;
+ const {x,y}=screenToWorld(mouse.x,mouse.y);
  for(const d of winterDoors){
-  if(d.broken)continue;
-  let distance=winterDoorDistance(d,player.x,player.y);
-  for(const p of d.parts)distance=Math.min(distance,winterDoorDistance(p,player.x,player.y));
-  if(distance<range){best=d;range=distance;}
+  if(d.broken||!d.parts.some(p=>winterDoorDistance(p,x,y)<.001))continue;
+  if(!d.metal&&winterPanelRay(winterPanel(d),x,y,0,0,1)>0)continue;
+  const reach=d.metal?d.w/2+24:88;
+  if(d.parts.some(p=>winterDoorDistance(p,player.x,player.y)<=reach)&&winterReachablePoint(x,y,d))return d;
  }
- return best;
+ return null;
+}
+function aimedWinterWood(){
+ const {x,y}=screenToWorld(mouse.x,mouse.y);
+ return winterScenery.find(p=>p.hp>0&&p.kind!=='glass'&&x>=p.x&&x<=p.x+p.w&&y>=p.y&&y<=p.y+p.h&&winterReachablePoint(x,y,p,true))||null;
+}
+function winterNearbyWalls(x,y,tx,ty,pad=0){
+ ensureSandboxWallGrid();
+ const left=Math.min(x,tx)-pad,right=Math.max(x,tx)+pad,top=Math.min(y,ty)-pad,bottom=Math.max(y,ty)+pad;
+ const nearby=[];
+ for(let row=Math.floor(top/128);row<=Math.floor(bottom/128);row++)
+  for(let col=Math.floor(left/128);col<=Math.floor(right/128);col++){
+   const bucket=sandboxWallGrid.get(col+','+row);
+   if(bucket)for(const wall of bucket){
+    if(wall.windowSill||wall.x>right||wall.y>bottom||wall.x+wall.w<left||wall.y+wall.h<top||nearby.includes(wall))continue;
+    nearby.push(wall);
+   }
+  }
+ return nearby;
+}
+function winterImpactTrace(x,y,ux,uy,limit,fragment){
+ let distance=limit,wall=null,panes=null;
+ for(const item of winterNearbyWalls(x,y,x+ux*limit,y+uy*limit)){
+  if(item.lowObstacle&&!(fragment&&item.winterProp))continue;
+  const at=rayRectDistance(x,y,ux,uy,item,distance);
+  if(at>=distance)continue;
+  if(!fragment&&item.winterProp?.kind==='glass'){
+   (panes??=[]).push([item,at]);continue;
+  }
+  wall=item;distance=at;
+ }
+ return {distance,wall,panes};
+}
+function damageWinterBlast(g,radius){
+ const local=winterNearbyWalls(g.x,g.y,g.x,g.y,radius);
+ const impacts=new Map();
+ for(const wall of local){
+  const obj=wall.winterProp||wall.winterDoor;
+  if(!obj||obj.metal)continue;
+  const dx=clamp(g.x,wall.x,wall.x+wall.w)-g.x,dy=clamp(g.y,wall.y,wall.y+wall.h)-g.y;
+  const d=Math.hypot(dx,dy);
+  if(d>=radius)continue;
+  if(d>0&&local.some(other=>other!==wall&&!other.lowObstacle&&other.winterDoor!==obj&&
+    rayRectDistance(g.x,g.y,dx/d,dy/d,other,d)<d-.01))continue;
+  const amount=Math.round(240*Math.pow(1-d/radius,1.25));
+  if(amount>(impacts.get(obj)?.amount||0))impacts.set(obj,{wall,amount});
+ }
+ // Freeze occlusion first and count a swinging leaf just once.
+ for(const {wall,amount} of impacts.values())damageWinterSurface(wall,amount);
+}
+function damageWinterSurface(wall,amount){
+ if(wall?.winterProp)damageWinterWood(wall.winterProp,amount);
+ else if(wall?.winterDoor)damageWinterDoor(wall.winterDoor,amount);
+ return wall?.winterProp?.hp===0||!!wall?.winterDoor?.broken;
+}
+function damageWinterWood(p,amount){
+ if(!p?.hp||!(amount>0))return;
+ p.hp=Math.max(0,p.hp-amount);
+ if(p.hp){p.hitAt=labElapsed;return;}
+ for(const list of [walls,MELEE_SANDBOX_COLLIDERS]){
+  const i=list.indexOf(p.wall);if(i>=0)list.splice(i,1);
+ }
+ p.brokenAt=labElapsed;
+ if(p.kind==='glass'){
+  const sill=labWall(p.x,p.y,p.w,p.h,true);
+  sill.windowSill=true;sill.lowObstacle=true;
+ }
+ sandboxWallGridCount=-1;
+ if(!p.wall.visionTransparent)labShadowWallCount=-1;
+ else if(labShadowWallCount===walls.length+1)labShadowWallCount=walls.length;
+ simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
+ playWinterSound(p.kind==='glass'?'glass':'break',.38);
 }
 function changeWinterDoor(d){
  if(!d||d.broken)return false;
@@ -28370,8 +28668,7 @@ function winterDoorParts(d,t){
  const fraction=smoothStep01(t);
  if(d.metal)return [{x:d.x,y:d.y,w:len*(1-.96*fraction),h:width}];
  if(t===0)return [{x:d.x,y:d.y,w:d.w,h:d.h}];
- const angle=d.sign*fraction*Math.PI/2+(v?Math.PI/2:0)+(d.endHinge?Math.PI:0);
- const ux=Math.cos(angle),uy=Math.sin(angle),cx=d.x+(v?width/2:d.endHinge?len:0),cy=d.y+(v?(d.endHinge?len:0):width/2);
+ const {ux,uy,cx,cy}=winterPanel(d,t);
  const count=t===1?1:Math.ceil(len/6),step=len/count,parts=[];
  const w=Math.abs(ux)*step+Math.abs(uy)*width,h=Math.abs(uy)*step+Math.abs(ux)*width;
  for(let i=0;i<count;i++)parts.push({x:cx+ux*(i+.5)*step-w/2,y:cy+uy*(i+.5)*step-h/2,w,h});
@@ -28386,6 +28683,28 @@ function replaceWinterParts(d,parts){
  d.parts=parts;sandboxWallGridCount=-1;labShadowWallCount=-1;
  simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
 }
+// Resolve a small swing step without forcing the player through the jamb or furniture.
+function clearWinterSwing(d,parts){
+ // Use the same contact radius as moveMeleeSandboxPlayer, including at the hinge.
+ const r=Math.min(player.r||PLAYER_RADIUS,10.5);
+ let x=player.x,y=player.y;
+ for(let pass=0;pass<4;pass++){
+  let depth=0,nx=0,ny=0;
+  for(const p of parts){
+   const dx=x-clamp(x,p.x,p.x+p.w),dy=y-clamp(y,p.y,p.y+p.h),dist=Math.hypot(dx,dy);
+   if(dist<.001)return false;
+   if(r-dist>depth){depth=r-dist;nx=dx/dist;ny=dy/dist;}
+  }
+  if(!depth){
+   if(x===player.x&&y===player.y)return true;
+   if(walls.some(w=>w.winterDoor!==d&&circleRectOverlap(x,y,r,w)))return false;
+   player.x=x;player.y=y;return true;
+  }
+  if(d.metal)return false;
+  x+=nx*(depth+.02);y+=ny*(depth+.02);
+ }
+ return false;
+}
 function updateWinterDoors(dt){
  for(const d of winterDoors){
   if(d.broken||d.progress===Number(d.open))continue;
@@ -28394,7 +28713,7 @@ function updateWinterDoors(dt){
   for(let i=0;i<steps;i++){
    const t=clamp(d.progress+(d.open?1:-1)*dt/steps/(d.metal?.75:.32),0,1);
    const parts=winterDoorParts(d,t);
-   if(parts.some(p=>circleRectOverlap(player.x,player.y,player.r||PLAYER_RADIUS,p)))break;
+   if(!clearWinterSwing(d,parts))break;
    d.progress=t;nextParts=parts;
    if(t===0||t===1)break;
   }
@@ -28402,106 +28721,439 @@ function updateWinterDoors(dt){
  }
 }
 function damageWinterDoor(d,amount){
- if(!d||d.broken||!(amount>0))return;
+ if(!d||d.metal||d.broken||!(amount>0))return;
  d.hp=Math.max(0,d.hp-amount);
  if(d.hp)return;
  d.broken=true;d.changed=labElapsed;
- replaceWinterParts(d,[]);playWinterSound(d.metal?'metal':'break',.56);
+ replaceWinterParts(d,[]);playWinterSound('break',.56);
 }
 function winterDoorAt(x,y,r){
  for(const d of winterDoors)for(const part of d.parts)if(circleRectOverlap(x,y,r,part))return d;
 }
 function winterChargeContact(dx,dy){
  const r=player.r||PLAYER_RADIUS;
+ const s=shoulderCharge;
+ if(!s.bladeRush&&!s.fistRush&&!s.furnitureHit){
+  const nx=player.x+dx,ny=player.y+dy;
+  const wall=testRoomCircleWall(nx,ny,Math.min(r,10.5),false);
+  const prop=wall?.winterProp;
+  if(prop?.hp>0&&wall.furniture&&winterDoorDistance(wall,nx,ny)<winterDoorDistance(wall,player.x,player.y)){
+   s.furnitureHit=prop;
+   damageWinterWood(prop,shoulderImpactDamage(s.speed));
+   triggerHeadImpactScreenShake(5,s.angle);
+   return;
+  }
+ }
  for(const d of winterDoors){
   if(d.broken||shoulderCharge.doorHit===d)continue;
   if(d.parts.some(p=>winterDoorDistance(p,player.x+dx,player.y+dy)<=r+.1&&
     winterDoorDistance(p,player.x+dx,player.y+dy)<winterDoorDistance(p,player.x,player.y))){
    shoulderCharge.doorHit=d;
-   damageWinterDoor(d,Math.max(10,Math.round(shoulderCharge.speed*(d.metal?.08:.32))));
+   const special=shoulderCharge.bladeRush||shoulderCharge.fistRush;
+   damageWinterDoor(d,Math.max(10,special?Math.round(shoulderCharge.speed*.32):shoulderImpactDamage(shoulderCharge.speed)));
    triggerHeadImpactScreenShake(5,player.bodyAngle);break;
   }
  }
 }
-function setupWhiteout(){
+// The same uneven forest edge drives both the tree tiles and movement.
+const winterForest=[];
+for(let i=0;i<128;i++){
+ const depth=k=>Math.round(406+68*Math.sin(i*.26+k)+33*Math.sin(i*.73+2*k)+10*Math.cos(i*1.3+k));
+ const bottom=172+Math.round(35*Math.sin(i*.23)+28*Math.cos(i*.82));
+ winterForest.push([64*i,0,64,depth(1)],[64*i,8192-bottom,64,bottom],
+   [0,64*i,depth(3),64],[8192-depth(5),64*i,depth(5),64]);
+}
+const winterFirTiles=[],winterCrowns=new Map();
+function registerWinterCrown(x,y,size,index){
+ const cell=Math.floor(x/256)+Math.floor(y/256)*32;
+ if(!winterCrowns.has(cell))winterCrowns.set(cell,[]);
+ winterCrowns.get(cell).push({x,y,size,index});
+}
+function forVisibleWinterCrowns(x0,y0,w,h,paint){
+ const left=x0-80,top=y0-80,right=x0+w+80,bottom=y0+h+80;
+ for(let j=Math.max(0,Math.floor(top/256));j<=Math.min(31,Math.floor(bottom/256));j++)
+  for(let i=Math.max(0,Math.floor(left/256));i<=Math.min(31,Math.floor(right/256));i++){
+   const trees=winterCrowns.get(i+j*32);
+   if(!trees)continue;
+   for(const {x,y,size,index} of trees){
+    if(x<left||y<top||x>right||y>bottom)continue;
+    paint(x,y,size,index);
+   }
+  }
+}
+function drawWinterCanopy(){
+ ctx.save();ctx.imageSmoothingEnabled=false;
+ const alpha=ctx.globalAlpha;
+ forVisibleWinterCrowns(camera.x,camera.y,W,H,(x,y,size,index)=>{
+  const distance=Math.hypot(player.x-x,player.y-y);
+  ctx.globalAlpha=alpha*(1-.32*clamp((size*.52-distance)/16,0,1));
+  ctx.drawImage(winterFirTile(index),Math.round(x-camera.x)-(size>>1),Math.round(y-camera.y)-(size>>1),size,size);
+ });
+ ctx.restore();
+}
+function winterFirTile(index){
+ if(winterFirTiles[index])return winterFirTiles[index];
+ const tile=document.createElement('canvas');tile.width=tile.height=144;
+ const c=tile.getContext('2d');c.translate(72,72);
+ let seed=1379+index*4583;
+ const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+ const dab=(x,y,r,col)=>{
+  c.fillStyle=col;c.fillRect(Math.round(x/2)*2-r,Math.round(y/2)*2-r,r*2,r*2);
+ };
+ const greens=['#193b40','#245052','#356665','#517d78'];
+ const ice=['#7496a5','#9dbbc8','#c3dbe2','#e6f3f5'];
+ for(let ring=0;ring<4;ring++){
+  const n=13-ring*2;
+  for(let k=0;k<n;k++){
+   const len=48-ring*12+rand()*16,a=k*Math.PI*2/n+ring*.73+index*.48+rand()*.19;
+   const u=Math.cos(a),v=Math.sin(a),snow=rand()+ring*.11-v*.12;
+   for(let d=0;d<len;d+=2)dab(u*d,v*d,3,'#102e36');
+   for(let d=4;d<len-3;d+=5){
+    const spread=Math.min(d*.55,(len-d)*.33,12)+rand()*2;
+    for(const side of [-1,1]){
+     const tip=d+Math.min(len-d,spread*.9+2),s=side*spread;
+     const x=u*tip-v*s,y=v*tip+u*s;
+     for(let q=0;q<=1;q+=.2){
+      const px=u*d+(x-u*d)*q,py=v*d+(y-v*d)*q;
+      const radius=q>.7?2:3;
+      dab(px,py+2,radius,'#102f38');dab(px,py,radius,greens[ring]);
+      dab(px-1,py-1,1,greens[Math.min(3,ring+1)]);
+     }
+     if(snow>rand()*.72+.12){
+      const px=(x+u*d)*.5,py=(y+v*d)*.5;
+      dab(px,py,3,ice[ring]);dab(px-1,py-2,2,ice[Math.min(3,ring+1)]);
+      if(rand()>.35)dab(x-1,y-1,2,ice[ring]);
+     }
+    }
+   }
+   for(let d=2;d<len-2;d+=3)dab(u*d,v*d,2,snow>.6?ice[ring]:greens[ring]);
+  }
+ }
+ dab(0,0,4,'#d9eaf0');dab(-2,-2,2,'#f7ffff');
+ tile.addEventListener('contextrestored',()=>{winterFirTiles[index]=null;});
+ winterFirTiles[index]=tile;return tile;
+}
+function indexWinterForest(){
+ winterCrowns.clear();
+ for(const [x,y,w,h] of winterForest){
+  const cols=Math.ceil(w/67),rows=Math.ceil(h/61);
+  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){
+   const hash=Math.imul(x+i*1879,73856093)^Math.imul(y+j*773,19349663);
+   const u=Math.round(x+(i+.5)*w/cols)+(hash&15)-8;
+   const v=Math.round(y+(j+.5)*h/rows)+((hash>>>4)&15)-8;
+   const size=116+((hash>>>9)&15);
+   registerWinterCrown(u,v,size,(hash>>>14)&7);
+  }
+ }
+}
+function paintWinterForest(c,near,box,t){
+ for(const [x,y,w,h] of winterForest)if(near(x,y,w,h))box(x,y,w,h,'#253f48');
+ forVisibleWinterCrowns(t.x,t.y,512,512,(x,y,size)=>{
+  c.fillStyle='#192f4059';c.beginPath();c.ellipse(x+7,y+10,size*.36,size*.32,0,0,Math.PI*2);c.fill();
+ });
+ if(!near(3650,7320,660,670))return;
+ for(const x of [3992,4188]){
+  box(x-9,7560,18,19,'#3a3530');box(x-7,7562,14,14,'#bd8143');box(x-5,7563,10,9,'#fff6ab');
+  box(x-11,7557,22,5,'#e8f2f5');
+ }
+}
+function setupWhiteout(geometryOnly=false){
  WORLD_W=WORLD_H=8192;
+ winterOil.length=0;
  winterNextCrackle=0;
  labPopulation=0;winterScenery.length=winterDoors.length=winterTracks.length=0;
+ winterStages.length=0;stageApproach=null;stageHold=0;
+ indexWinterForest();
  for(const items of [armoryPrimaryPickups,armorySidearmPickups,armoryMeleePickups,consumableItems])items.length=0;
  START_CELL_ARMOR.active=false;
- for(const bounds of [[470,470,7252,24],[470,494,24,7204],[7698,494,24,7204],[470,7698,234,24],[840,7698,6882,24]]){
-  labWall(...bounds,true).perimeter=true;
- }
- // A drift outside the breach keeps the playable boundary behind the entrance.
- labWall(694,7790,156,18,true).drift=true;
- labWall(694,7710,12,90,true).drift=true;labWall(838,7710,12,90,true).drift=true;
+ for(const bounds of winterForest)labWall(...bounds,true).forest=true;
  const prop=(kind,x,y,w,h)=>{
-  winterScenery.push({kind,x,y,w,h});
-  const wall=labWall(x,y,w,h,true);wall.furniture=true;wall.lowObstacle=true;
+  const wall=labWall(x,y,w,h,true);
+  wall.furniture=true;
+  wall.lowObstacle=kind!=='fence'; // Fences block projectiles but leave sight clear.
+  const furnishing=!['niva','zhiguli','pine'].includes(kind);
+  const p={kind,x,y,w,h,wall,hp:furnishing?WINTER_FURNITURE_HP:null};
+  if(furnishing)wall.winterProp=p;
+  winterScenery.push(p);
+  return p;
+ };
+ const parking={
+  'HOUSE 01':['niva','#657952',55], 'HOUSE 02':['zhiguli','#b7a67e',516],
+  'HOUSE 03':['zhiguli','#87433a',54], 'HOUSE 04':['niva','#617989',521],
+  'HOUSE 05':['niva','#b4ae97',75], 'HOUSE 06':['zhiguli','#42746e',509],
+  'HOUSE 07':['zhiguli','#bc8546',58], 'HOUSE 08':['niva','#854338',542],
+  'HOUSE 09':['niva','#5d6857',54], 'HOUSE 10':['zhiguli','#657d9b',510],
+  'HOUSE 11':['niva','#a88350',64], 'HOUSE 12':['zhiguli','#d6ccb2',519],
+  GARAGE:['zhiguli','#bb4532',336], WORKSHOP:['niva','#87965e',650]
  };
  for(const [i,r] of whiteoutRooms.entries()){
   const {x,y,w,h,north,gap,house,name,metal}=r,door=north?y:y+h-16;
-  labWall(x,y,16,h);labWall(x+w-16,y,16,h);
+  const flip=i%2===0,plan=r.plan;
+  r.porches.length=0;
+  r.exterior=[];
+  const outer=(side,u,v,a,b)=>{
+   const wall=labWall(u,v,a,b);
+   wall.facing=side;wall.finish=winterWallFinish(r);
+   r.exterior.push(wall);
+  };
+  const entrance=(cx,cy,angle,width,shutter=false)=>{
+   const vertical=Math.abs(angle)===Math.PI/2;
+   const left=cx+(vertical?(angle>0?0:-16):-width/2);
+   const top=cy+(vertical?-width/2:angle?0:-16);
+   winterDoor(left,top,vertical?16:width,vertical?width:16,shutter);
+   r.porches.push({cx,cy,angle,width});
+  };
+  const sideY=y+(north?h-318:318);
+  for(const right of [false,true]){
+   const edge=x+(right?w-16:0);
+   const side=right?'east':'west';
+   if(plan!==2||right!==flip){outer(side,edge,y,16,h);continue;}
+   outer(side,edge,y,16,sideY-y-42);outer(side,edge,sideY+42,16,y+h-sideY-42);
+   entrance(right?x+w:x,sideY,right?-Math.PI/2:Math.PI/2,84);
+  }
   // Frosted panes transmit sight while remaining solid to movement.
   const rear=north?y+h-16:y;
-  labWall(x,rear,60,16);labWall(x+123,rear,w-246,16);labWall(x+w-60,rear,60,16);
-  for(const dx of [60,w-123])labWall(x+dx,rear,63,16,true);
-  for(const dx of [0,(w+gap)/2])labWall(x+dx,door,(w-gap)/2,16);
-  winterDoor(x+(w-gap)/2,door,gap,16,metal);
+  const back=house?517:w/2;
+  const exitX=x+(flip?w-back:back);
+  const backSide=north?'south':'north';
+  outer(backSide,x,rear,60,16);outer(backSide,x+123,rear,exitX-x-165,16);
+  outer(backSide,exitX+42,rear,x+w-165-exitX,16);outer(backSide,x+w-60,rear,60,16);
+  for(const dx of [60,w-123]){
+   const wall=labWall(x+dx,rear,63,16,true);
+   const pane={kind:'glass',x:wall.x,y:rear,w:63,h:16,wall,hp:1};
+   wall.winterProp=pane;winterScenery.push(pane);
+  }
+  for(const dx of [0,(w+gap)/2])outer(north?'north':'south',x+dx,door,(w-gap)/2,16);
+  entrance(x+w/2,north?y:y+h,north?Math.PI:0,gap,metal);
+  entrance(exitX,north?y+h:y,north?0:Math.PI,84);
   const put=(kind,u,v,a,b)=>prop(kind,x+u,y+v,a,b);
+  if(parking[name]){
+   const [model,color,offset]=parking[name],length=model==='niva'?188:228;
+   const car=house?put(model,offset,north?-199:h+109,length,90)
+                  :put(model,offset,326-length/2,90,length);
+   car.paint=color;car.address=name;
+  }
   if(house){
-   const flip=i%2===0;
    const room=(kind,u,v,a,b)=>put(kind,flip?w-u-a:u,north?h-v-b:v,a,b);
    const partition=(u,v,a,b,isDoor=false)=>{
     const left=x+(flip?w-u-a:u),top=y+(north?h-v-b:v);
     if(isDoor){winterDoor(left,top,a,b);winterDoors.at(-1).endHinge=b>a?!north:flip;}
     else labWall(left,top,a,b);
    };
-   // Bedrooms and washrooms open onto the central living area.
-   for(const [u,len] of [[16,183],[279,236],[595,183]])partition(u,247,len,12);
-   for(const u of [199,515])partition(u,247,80,12,true);
-   partition(338,16,12,231);
+   // Separate bedroom, open kitchen, or a cross passage between both wings.
+   const split=plan===1?304:338;
+   partition(16,247,158,12);partition(174,247,86,12,true);
+   partition(260,247,split-248,12);
+   if(plan===2){
+    partition(split,16,12,92);partition(split,202,12,45);
+   }else partition(split,16,12,231);
+   if(plan!==1){
+    partition(split+12,247,486-split,12);partition(498,247,88,12,true);
+    partition(586,247,192,12);
+   }else{
+    partition(548,247,230,12);
+    room('counter',351,293,107,45);
+   }
    // Open pantry passage between the shelves and sink, mirrored with the house.
    partition(623,16,12,88);partition(623,192,12,55);
    partition(623,259,12,36);partition(623,295,12,76,true);partition(623,371,12,65);
    partition(623,436,155,12);
-   partition(292,460,12,146);partition(490,460,12,146);
-   partition(304,460,56,12);partition(434,460,56,12);partition(360,460,74,12,true);
-   room('bed',41,38,90,164);room('counter',169,34,128,52);
-   room('counter',377,36,202,53);room('stove',369,140,62,62);
-   room('goods',652,42,99,50);room('sink',649,202,107,39);
-   room('toilet',688,380,49,47);room('sink',653,268,82,37);
-   room('sofa',43,344,72,176);room('rugtable',178,352,89,63);
-   room('counter',537,508,177,58);room('bench',313,510,31,82);
-   room('stove',43,546,52,50);
+   if(plan===0){
+    partition(292,472,12,134);partition(490,472,12,134);
+    partition(292,460,68,12);partition(434,460,68,12);partition(360,460,74,12,true);
+   }else if(plan===2){
+    partition(488,409,12,73);partition(500,409,123,12);
+    partition(488,482,12,84,true);partition(488,566,12,40);
+   }
+   room('bed',41,38,90,164);
+   if(plan===1)room('counter',157,34,116,52);
+   room('stove',353,20,54,52);room('prep',407,20,54,52);
+   room('goods',653,23,99,50);room('sink',649,200,107,39);
+   room('toilet',693,380,49,47);room('sink',687,266,82,37);
+   room('sofa',43,plan===2?400:344,72,176);room('rugtable',178,plan===2?430:352,89,63);
+   if(plan===2)room('goods',666,490,95,44);
+   else room('counter',565,541,177,58);
+   room('bench',plan===0?313:282,510,31,82);
+   room('heater',plan===2?174:134,576,86,23);
   }else if(name==='HALL'){
-   put('stage',55,40,w-110,151);
-   for(let j=0;j<4;j++)for(let k=0;k<4;k++)put('bench',80+(j%2)*186+Math.floor(j/2)*536,266+k*111,155,39);
+   for(const offset of [55,611]){
+    const sx=x+offset,sy=y+40;
+    const deck={kind:'stage',x:sx,y:sy,w:374,h:190,hp:null};
+    winterStages.push(deck);winterScenery.push(deck);
+    for(const u of [18,300])prop('speaker',sx+u,sy+98,56,43);
+    prop('lectern',sx+(offset===55?85:221),sy+43,68,44);
+   }
+   for(const u of [70,260,625,815])for(let k=0;k<3;k++)put('bench',u,330+k*110,155,39);
+   put('console',84,679,166,65);put('crate',288,692,111,54);
+   put('counter',695,678,163,56);put('goods',885,681,99,50);
   }else if(name==='CLINIC'){
-   for(let j=0;j<5;j++){put('bed',64+j*183,58,87,169);put('medical',64+j*183,303,119,51);}
-   put('medical',57,570,260,72);put('bench',716,641,222,45);
+   for(const u of [64,261,708]){
+    put('bed',u,65,87,169);put('medical',u+99,69,62,48);
+    put('screen',u+172,96,12,161);
+   }
+   put('sink',921,53,77,45);put('medical',646,310,275,54);
+   put('counter',61,385,228,64);put('medical',322,390,108,51);
+   put('bench',87,585,232,39);put('bench',87,682,232,39);
+   put('sofa',898,520,72,176);put('rugtable',737,565,89,63);
   }else if(metal){
-   put('truck',201,192,120,258);put('truck',737,274,120,258);put('tools',48,684,354,69);
-   for(let j=0;j<6;j++)put('tire',w-102,75+j*102,50,50);
-  }else{
-   for(let j=0;j<5;j++)for(let k=0;k<4;k++)put(name==='GROCERY'?'goods':name==='POST'?'counter':'crate',66+j*188,153+k*133,111,54);
-   put('counter',58,north?44:h-118,220,55);
+   const garage=name==='GARAGE';
+   put('tools',garage?603:50,685,354,69);
+   put('locker',54,43,225,62);put('locker',785,45,184,62);
+   for(const u of [56,120,184])put('tire',u,garage?670:175,50,50);
+   for(const v of [198,262,326])put('drum',943,v,46,46).oilDrum=garage;
+   if(garage){
+    put('toolcart',157,318,86,57);put('toolcart',605,225,86,57);
+    put('engine',714,365,146,93);put('crate',848,528,111,54);
+    put('bench',75,550,175,38);put('counter',639,526,142,57);
+   }else{
+    put('engine',182,328,146,93);put('toolcart',354,337,86,57);
+    put('timber',60,519,285,72);put('toolcart',797,445,86,57);
+    put('counter',697,659,158,62);put('crate',875,656,111,54);
+   }
+  }else if(name==='TIMBER'){
+   for(const v of [74,188,302])put('timber',61,v,327,80);
+   put('timber',599,225,345,75);put('timber',658,95,301,72);
+   put('tools',611,449,354,69);put('bench',642,623,235,39);
+   put('crate',69,501,111,54);put('toolcart',287,492,86,57);
+   put('counter',58,688,184,62);
+  }else if(name==='STOREHOUSE'){
+   for(const [u,v,n] of [[63,75,3],[63,142,2],[60,404,2],[60,472,3],[642,266,3],[760,333,2],[637,611,2]])
+    for(let j=0;j<n;j++)put('crate',u+j*119,v,111,54);
+   for(const u of [672,730,788,846])put('drum',u,69,46,46);
+   put('toolcart',356,301,86,57);put('locker',690,721,261,54);put('counter',70,663,155,58);
+  }else if(name==='POST'){
+   put('mail',60,56,351,57);put('mail',632,56,348,57);
+   for(const v of [226,347])put('bench',84,v,212,39);
+   put('counter',60,490,182,58);put('parcels',242,490,199,58);
+   put('counter',638,490,182,58);put('parcels',820,490,151,58);
+   put('parcels',685,276,217,82);put('mail',62,696,301,59);put('crate',838,684,111,54);
+  }else if(name==='GROCERY'){
+   put('cooler',55,57,325,73);put('cooler',649,57,321,73);
+   for(const u of [85,285,642,837]){
+    put('goods',u,245,99,50);put('goods',u,301,99,50);
+    put('produce',u,433,105,68);
+   }
+   put('counter',67,623,181,61);put('counter',724,661,185,61);
+   put('crate',290,624,111,54);
   }
  }
  for(const [x,y] of whiteoutFires)labWall(x-13,y-13,26,26,true).lowObstacle=true;
- for(const [x,y] of [[900,7150],[3140,4480],[5600,3460],[2040,1910],[6950,5610],[3780,3740]])prop('niva',x,y,188,90);
+ // Continuous, individually breakable spans with a single southern gate.
+ function fenceRun(x,y,length,vertical=false){
+  const count=Math.ceil(length/144);
+  for(let i=0;i<count;i++){
+   const start=Math.round(length*i/count),size=Math.round(length*(i+1)/count)-start;
+   const p=vertical?prop('fence',x,y+start,14,size):prop('fence',x+start,y,size,14);
+   p.perimeter=true;
+  }
+ }
+ fenceRun(608,600,6992);
+ for(const x of [608,7586])fenceRun(x,614,6950,true);
+ fenceRun(608,7564,3372);fenceRun(4200,7564,3400);
  for(const r of whiteoutRooms){
-  for(let i=0;i<5;i++)prop('fence',r.x+25+i*60,r.y+(r.north?r.h+92:-92),60,10);
-  for(let j=0;j<3;j++)prop('pine',r.x-108,r.y+126+j*145,18,18);
+  for(let i=0;i<5;i++){
+   const x=r.x+25+i*60;
+   if(Math.abs(x+30-r.porches.at(-1).cx)>115)prop('fence',x,r.y+(r.north?r.h+92:-92),60,10);
+  }
+  for(let j=0;j<3;j++)if(r.plan!==2||j!==1){
+   const tree=prop('pine',r.x-108,r.y+126+j*145,18,18);
+   const key=(tree.x*31+tree.y*13)>>>0;
+   registerWinterCrown(tree.x+9,tree.y+9,112+key%27,key%8);
+  }
  }
  sandboxWallGridCount=-1;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
- player.x=770;player.y=7638;player.angle=player.bodyAngle=player.headAngle=player.weaponAngle=-Math.PI/2;
+ if(geometryOnly)return;
+ player.x=3840;player.y=7830;player.angle=player.bodyAngle=player.headAngle=player.weaponAngle=-Math.PI/2;
  applyLaboratoryLoadout();camera.x=player.x-W/2;camera.y=player.y-H/2;
  buildLaboratoryChunks();buildLaboratoryVisibilityIndex();updateLaboratoryVisibility(0);rebuildCombatSpatialHash();
 }
 function winterGlow(c,x,y,r,color){
  const g=c.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,color);g.addColorStop(1,'rgba(255,149,53,0)');
  c.fillStyle=g;c.fillRect(x-r,y-r,2*r,2*r);
+}
+// Wall-local coordinates run along the beam. Depth zero always faces the snow.
+const winterFinishes=[
+ ['#683f31','#956446','#bb8964'],['#48534b','#6a7968','#97a390'],
+ ['#553935','#88504a','#b97862'],['#3b4951','#586d79','#8396a1']
+];
+function winterWallFinish(r){
+ return winterFinishes[r.metal?3:r.house?((Number(r.name.slice(-2))-1)%3):1];
+}
+function paintWinterBeam(c,wall){
+ const {x,y,w,h,facing,finish}=wall;
+ const vertical=h>w,len=Math.max(w,h),depth=Math.min(w,h);
+ const [shade,mid,light]=finish||['#392c29','#594038','#906c50'];
+ c.save();
+ c.translate(x+(facing==='east'?w:0),y+(facing==='south'?h:0));
+ if(vertical)c.transform(0,1,facing==='east'?-1:1,0,0,0);
+ else if(facing==='south')c.scale(1,-1);
+ const b=(u,v,a,d,col)=>{c.fillStyle=col;c.fillRect(u,v,a,d);};
+ let seed=(x*1879+y*773+len*53)>>>0;
+ const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+ {
+  b(0,0,len,depth,'#2a2425');b(1,1,len-2,depth-3,shade);
+  b(2,2,len-4,depth-6,mid);b(2,2,len-4,1,light);
+  b(2,depth-4,len-4,1,'#36262880');
+  for(let u=6;u<len-8;){
+   const span=Math.min(len-u-4,35+Math.floor(rand()*51));
+   b(u,4,Math.floor(span*.62),1,'#ffdfa125');
+   b(u+3,depth-6,Math.floor(span*.54),1,'#2f191d44');
+   if(u+span<len-6){
+    b(u+span,2,2,depth-5,shade);b(u+span+2,2,1,depth-6,light);
+   }
+   u+=span+3;
+  }
+  for(const u of [1,len-6]){
+   b(u,1,5,depth-3,shade);b(u+1,2,3,depth-6,light);b(u+1,5,2,2,'#49362e');
+  }
+ }
+ if(facing){
+  // Broad wind-packed patches with short, broken lips. Identical across chunk seams.
+  const phase=(x+3*y)*.021;
+  const load=facing==='north'?5:facing==='west'?4:facing==='south'?2:1;
+  for(let u=0;u<len;u+=4){
+   const span=Math.min(4,len-u);
+   const swell=Math.sin(phase+u*.038)*2.6+Math.cos(phase*.7+u*.113)*1.2;
+   const drift=Math.max(0,Math.round(load+swell+Math.sin(u*3.7+phase)));
+   if(drift){
+    b(u,0,span,drift+2,'#475a67');b(u,0,span,drift+1,'#9cb8c9');
+    b(u,0,span,drift,'#dfedf4');b(u,0,span,Math.max(1,drift-2),'#f4faff');
+   }
+  }
+ }
+ c.restore();
+}
+function paintWinterBanks(c,r,near){
+ // Continue the snow along the foundation, under windows and around corners.
+ for(let i=0;i<4;i++){
+  const vertical=i%2,len=vertical?r.h:r.w;
+  const x=r.x+(i===1||i===2?r.w:0),y=r.y+(i>=2?r.h:0);
+  if(!near(x-(i===2?len:0)-26,y-(i===3?len:0)-26,vertical?52:len+52,vertical?len+52:52))continue;
+  c.save();c.translate(x,y);c.rotate(i*Math.PI/2);
+  const phase=(x+3*y)*.021;
+  for(let u=-12;u<len+12;u+=4){
+   const corner=Math.min(u,len-u);
+   const drift=7+Math.sin(phase+u*.035)*4+Math.cos(phase*.6+u*.091)*2;
+   const reach=Math.max(3,Math.round((corner<0?14+corner:drift+[9,0,1,6][i]+Math.max(0,10-corner*.3))+Math.sin(u*2.3)));
+   c.fillStyle='#bdd1dd';c.fillRect(u,-reach,4,reach);
+   c.fillStyle='#dbe8ef';c.fillRect(u,2-reach,4,reach-2);
+   c.fillStyle='#99b2c4';c.fillRect(u,-3,4,3);
+  }
+  c.restore();
+ }
+}
+function paintWinterCorners(c,r){
+ const [shade,mid,light]=winterWallFinish(r);
+ for(const right of [false,true])for(const bottom of [false,true]){
+  c.save();c.translate(r.x+(right?r.w:0),r.y+(bottom?r.h:0));c.scale(right?-1:1,bottom?-1:1);
+  c.fillStyle='#302628';c.fillRect(0,0,16,16);
+  c.fillStyle=shade;c.fillRect(1,1,14,13);c.fillStyle=mid;c.fillRect(2,2,12,10);
+  c.fillStyle=light;c.fillRect(4,4,7,6);c.fillStyle=shade;c.fillRect(6,6,3,3);
+  const a=right?3:6,d=bottom?3:6;
+  c.fillStyle='#a4bdce';c.fillRect(0,0,a+2,16);c.fillRect(0,0,16,d+2);
+  c.fillStyle='#e9f4fa';c.fillRect(0,0,a,15);c.fillRect(0,0,15,d);c.fillRect(0,0,a+3,d+3);
+  c.restore();
+ }
 }
 function paintWhiteout(c,t){
  let seed=t.x*31+t.y;
@@ -28516,90 +29168,126 @@ function paintWhiteout(c,t){
   for(const d of [-45,-39,39,45])box(x+(h>w?w/2+d:0),y+(h>w?0:h/2+d),h>w?4:w,h>w?h:4,'#829eb3');
  }
  for(let i=0;i<1650;i++)box(t.x+Math.floor(rand()*512),t.y+Math.floor(rand()*512),2+rand()**4*42,1+rand()*3,i%3?'#e3f6ff37':'#42577124');
- for(const {x,y,w,h,north,name,gap} of whiteoutRooms){
+ paintWinterForest(c,near,box,t);
+ for(const r of whiteoutRooms){
+  const {x,y,w,h,north,name,gap,porches}=r;
   if(!near(x-64,y-64,w+128,h+128))continue;
-  box(x-12,y-12,w+24,h+24,'#d6e4ed');box(x+10,y+12,w+12,h+15,'#60788d');
-  const porch=north?y-54:y+h;
-  for(let j=0;j<6;j++)box(x+(w-gap)/2-16,porch+j*9,gap+32,8,j%2?'#8e8172':'#978a7b');
-  for(const side of [-1,1]){
-   const lamp=x+w/2+side*(gap/2+17),ly=north?y-5:y+h+5;
-   box(lamp-6,ly-6,12,12,'#41352c');box(lamp-4,ly-4,8,8,'#fff1ba');
-
+  box(x+10,y+12,w+12,h+15,'#60788d');
+  paintWinterBanks(c,r,near);
+  for(const {cx,cy,angle,width} of porches){
+   c.save();c.translate(cx,cy);c.rotate(angle);
+   for(let j=0;j<6;j++)box(-width/2-16,j*9,width+32,8,j%2?'#8e8172':'#978a7b');
+   for(const side of [-1,1]){
+    const lamp=side*(width/2+17);
+    box(lamp-6,-1,12,12,'#41352c');box(lamp-4,1,8,8,'#fff1ba');
+   }
+   c.restore();
   }
   box(x,y,w,h,'#423536');
   for(let j=16;j<h-16;j+=12){
    box(x+16,y+j,w-32,11,['#795c4b','#715746','#836451'][(j/12|0)%3]);
    for(let k=38+(j*17)%117;k<w-16;k+=124)box(x+k,y+j,2,11,'#493a35');
   }
+  if(r.metal||['CLINIC','GROCERY','STOREHOUSE'].includes(name)){
+   const tile=r.metal?80:48;
+   const colors=r.metal?['#505659','#555b5c']:name==='CLINIC'?['#8d9e9b','#98aaa5']:
+    name==='GROCERY'?['#958570','#817361']:['#66615b','#68645d'];
+   box(x+16,y+16,w-32,h-32,r.metal?'#3e4246':'#696963');
+   for(let i=16;i<w-16;i+=tile)for(let j=16;j<h-16;j+=tile)
+    box(x+i,y+j,Math.min(tile-1,w-16-i),Math.min(tile-1,h-16-j),colors[((i+j-32)/tile)%2]);
+   if(r.metal){
+    const bay=name==='GARAGE'?381:695;
+    for(const sign of [-1,1]){
+     box(x+bay+sign*87,y+145,5,374,'#c4a45c');
+     for(let j=0;j<18;j++)box(x+bay+sign*36,y+68+j*19,8,16,'#23283040');
+    }
+    box(x+bay-87,y+518,179,5,'#c4a45c');
+    for(let j=0;j<12;j++)box(x+bay-81+j*14,y+540,8,6,'#b79b5e');
+    for(let j=0;j<12;j++)box(x+40+j*82,y+608,58,3,'#c2c2a175');
+   }
+  }
+  if(name==='HALL'){
+   box(x+457,y+116,126,572,'#4e2c2a');box(x+462,y+118,116,568,'#863a32');
+   for(const u of [467,571])box(x+u,y+122,2,558,'#c89760');
+  }
   const door=north?y:y+h-16;
   box(x+(w-gap)/2,door,gap,16,'#948277');
   for(const dx of [60,w-123]){
    const sill=north?y+h-16:y;
-   box(x+dx,sill,63,16,'#344650');box(x+dx+2,sill+3,59,10,'#99bdcb');
-   box(x+dx+3,sill+4,57,3,'#e0f4f9');box(x+dx+30,sill,3,16,'#5b483d');
+   box(x+dx,sill,63,16,'#574239');box(x+dx+2,sill+2,59,12,'#887462');
+   const lip=sill+(north?13:0);
+   box(x+dx,lip,63,3,'#d6e8f2');box(x+dx+3,lip+(north?-2:2),13,2,'#ebf6fa');
+   box(x+dx+44,lip+(north?-1:1),18,2,'#eef7fb');
 
   }
   c.font='bold 13px monospace';c.fillStyle='#ede1c8';c.fillText(name,x+24,y+h-24);
  }
  for(const wall of walls){
-  if(!wall.perimeter&&!wall.drift)continue;
-  const {x,y,w,h}=wall;
-  if(!near(x-25,y-25,w+50,h+50))continue;
-  if(wall.drift){box(x-7,y-8,w+14,h+18,'#dceaf3');continue;}
-  c.save();c.translate(x,y);if(h>w){c.translate(w,0);c.rotate(Math.PI/2);}
-  const len=Math.max(w,h);
-  box(0,1,len,25,'#526374');box(0,3,len,17,'#4f4039');
-  for(let k=0;k<len;k+=13){
-   const mesh=k%520<130;
-   box(k,2,Math.min(12,len-k),20,mesh?'#899ba3':k%3?'#785b46':'#936e50');
-   if(mesh){box(k,10,12,2,'#4e5558');box(k+5,2,2,20,'#555c60');}
-   if(k%130===0){box(k,-3,16,30,'#453934');box(k+1,-2,14,10,'#e2eff4');}
-   box(k,0,12,3+k%6,'#d3e1eb');
-  }
-  c.restore();
+  const {x,y,w,h}=wall;if(wall.teamCustom||wall.winterDoor||wall.winterProp||wall.visionTransparent||!near(x,y,w,h))continue;
+  paintWinterBeam(c,wall);
  }
- for(let i=0;i<13;i++)box(698+(i*47)%146,7698+Math.sin(i*4)*36,6,17+i%9,'#795e47');
- for(const wall of walls){
-  const {x,y,w,h}=wall;if(wall.winterDoor||wall.visionTransparent||!near(x,y,w,h))continue;
-  box(x,y,w,h,'#282326');box(x+2,y+2,w-4,h-4,'#574239');box(x,y,w,3,'#d5e6ec');
- }
- for(const {kind,x,y,w,h} of winterScenery){
+ for(const r of whiteoutRooms)if(near(r.x,r.y,r.w,r.h))paintWinterCorners(c,r);
+ for(const prop of winterScenery){
+  const {kind,x,y,w,h}=prop;
   if(!near(x-82,y-82,w+164,h+164))continue;
+  if(kind==='rugtable'){
+   box(x-20,y-21,w+40,h+42,'#722f2c');box(x-15,y-16,w+30,h+32,'#ac704a');box(x-11,y-12,w+22,h+24,'#823834');
+  }
+  if(prop.hp===null)paintWinterProp(c,prop);
+ }
+}
+function paintWinterProp(c,{kind,x,y,w,h,paint}){
   c.save();c.translate(x,y);
-  const b=(u,v,a,d,col)=>box(u,v,a,d,col);
+  const b=(u,v,a,d,col)=>{c.fillStyle=col;c.fillRect(u,v,a,d);};
   const oval=(u,v,rx,ry,color)=>{c.fillStyle=color;c.beginPath();c.ellipse(u,v,rx,ry,0,0,Math.PI*2);c.fill();};
   const poly=(color,...points)=>{c.fillStyle=color;c.beginPath();for(let i=0;i<points.length;i+=2)i?c.lineTo(points[i],points[i+1]):c.moveTo(points[i],points[i+1]);c.closePath();c.fill();};
-  if(!['niva','tire','toilet','pine'].includes(kind)){
+  if(!['niva','zhiguli','tire','toilet','pine','glass'].includes(kind)){
    b(5,7,w,h,'#1e25344f');b(0,0,w,h,'#30292a');b(3,3,w-6,h-6,'#916b4c');b(3,3,w-6,3,'#c39870');
   }
   switch(kind){
+   case 'zhiguli':
    case 'niva':{
-    const ink='#17262d',glass='#263e4c',paint=['#8f4c40','#61765e','#c1bca5'][(x/10)%3|0];
-    oval(99,52,99,49,'#26344951');
-    for(const u of [19,140])for(const v of [0,78])b(u,v,30,12,'#182127');
-    poly(ink,1,9,8,3,43,0,166,1,185,6,188,81,178,88,40,90,5,85);
-    poly(paint,5,10,15,6,50,3,165,4,182,9,182,79,165,85,47,87,6,81);
-    b(1,10,5,70,ink);b(2,13,2,62,'#8da1a8');b(181,8,5,74,ink);
-    for(const v of [10,69]){b(6,v,4,11,'#f0db9e');b(178,v,4,11,'#bb4033');}
-    b(10,20,42,51,'#37474a');b(11,21,40,49,paint);b(12,22,37,2,'#ffffff45');
-    for(let j=0;j<9;j++)b(46,35+j*2,5,1,ink);
-    poly(ink,58,7,81,14,81,76,58,83,54,64,54,24);
-    poly(glass,60,10,78,16,78,74,60,80,57,63,57,26);
-    poly('#a0becb66',60,13,70,16,58,52,58,34);
-    poly('#a0becb55',77,36,77,47,67,76,62,78);
-    b(58,30,2,23,ink);b(59,56,2,17,ink);
-    for(const side of [0,1]){
-     c.save();if(side){c.translate(0,90);c.scale(1,-1);}
-     poly(ink,65,5,154,5,173,10,149,13,83,13);
-     b(83,7,32,4,'#577380');b(120,7,33,4,'#4e6470');
-     b(72,-5,4,12,ink);b(69,-5,5,9,paint);b(107,3,8,2,ink);c.restore();
+    const sedan=kind==='zhiguli',indoor=h>w,L=Math.max(w,h);
+    if(indoor){c.translate(w,0);c.rotate(Math.PI/2);}
+    const ink='#172126',glass='#263d49',chrome='#aab3ae',trim='#ffffff54';
+    const front=sedan?56:54,roof=front+25,back=sedan?159:163,rear=sedan?184:180;
+    b(5,6,L-2,86,'#13212e66');
+    poly(ink,0,8,6,4,48,0,L-31,0,L-3,5,L,11,L,79,L-3,85,L-31,90,48,90,6,86,0,82);
+    poly(paint,4,8,48,2,L-32,2,L-5,7,L-5,83,L-32,88,48,88,4,82);
+    b(0,9,4,72,ink);b(1,10,2,70,chrome);b(L-4,8,4,74,ink);b(L-3,10,2,70,chrome);
+    b(7,8,front-10,74,'#161d2055');b(8,9,front-12,72,paint);
+    for(let i=0;i<2;i++){
+     c.save();if(i){c.translate(0,90);c.scale(1,-1);}
+     b(4,10,3,13,'#ffe7ac');b(L-7,9,3,14,'#7c201d');b(L-7,9,3,4,'#e89646');
+     b(9,10,front-15,2,trim);b(9,24,front-15,1,'#1b22223f');
+     b(front-11,sedan?20:35,6,sedan?21:10,ink);
+     for(let j=0;j<(sedan?7:3);j++)b(front-11,(sedan?20:35)+j*3,6,1,chrome);
+     poly(ink,front+5,5,rear-4,5,back-2,13,roof+2,13);
+     b(roof+2,7,back-roof-5,4,'#516d76');b(roof+3,7,back-roof-8,1,trim);
+     b(sedan?117:109,5,4,8,ink);b(roof-11,-5,4,12,ink);b(roof-13,-5,6,8,paint);
+     b(99,2,9,2,chrome);if(sedan)b(149,2,9,2,chrome);
+     c.restore();
     }
-    b(82,14,76,62,'#304147');b(84,15,72,59,paint);
-    for(let j=0;j<5;j++){b(89,21+j*11,59,2,'#17232b44');b(89,20+j*11,59,1,'#ffffff50');}
-    poly(ink,157,13,177,10,177,80,157,76);poly(glass,160,16,174,14,174,76,160,73);
-    poly('#94b1c2aa',161,22,173,17,173,30,161,45);poly(ink,161,19,163,19,174,48,172,48);
-    for(let j=0;j<17;j++)b(86+j*4,15,5,4+Math.floor(6+6*Math.sin(j*.55+x)),'#dce9ec');
-    b(15,7,31,4,'#dce9ec');b(9,11,16,3,'#dce9ec');break;
+    poly(ink,front,6,roof,13,roof,77,front,84,front-4,65,front-4,25);
+    poly(glass,front+2,10,roof-3,15,roof-3,75,front+2,80,front-1,65,front-1,25);
+    poly('#aacddd66',front+2,13,roof-4,18,roof-4,30,front+1,53);
+    for(const v of [15,46])poly(ink,front,v,front+6,v+27,front+8,v+28,front+3,v);
+    b(roof,13,back-roof,64,'#17212688');b(roof+1,14,back-roof-2,61,paint);
+    b(roof+3,16,back-roof-6,2,trim);b(roof+3,72,back-roof-6,2,'#17212644');
+    poly(ink,back,13,rear,7,rear+2,27,rear+2,63,rear,83,back,77);
+    poly(glass,back+3,15,rear-2,11,rear-1,77,back+3,75);
+    poly('#aeced455',back+4,19,rear-3,13,rear-3,24,back+4,47);
+    if(sedan){
+     b(rear+4,8,34,74,'#18212688');b(rear+5,9,32,72,paint);b(rear+6,10,30,2,trim);
+     b(L-6,35,2,20,chrome);
+    }else{
+     b(back+5,17,2,56,'#879b9e');poly(ink,back+6,45,rear-4,70,rear-2,70,back+8,45);
+     if(!indoor){
+      for(let j=0;j<17;j++)b(84+j*4,15,5,4+Math.floor(6+6*Math.sin(j*.55+x)),'#dce9ec');
+      b(15,7,31,4,'#dce9ec');b(9,11,16,3,'#dce9ec');
+     }
+    }
+    break;
    }
    case 'bench':
     for(let j=6;j<h-3;j+=9)b(4,j,w-8,2,'#64432e');
@@ -28610,16 +29298,30 @@ function paintWhiteout(c,t){
     oval(25,29,19,19,'#39434a');oval(25,29,16,17,'#e3dfd3');oval(25,29,11,12,'#848c8d');oval(25,31,9,8,'#99bac0');
     b(4,0,41,17,'#454747');b(6,2,37,13,'#ece7db');b(10,5,8,3,'#979a95');break;
    case 'pine':
-    c.translate(9,9);
-    for(let j=0;j<3;j++)for(let k=0;k<9;k++){
-     c.rotate(2*Math.PI/9);const l=56-j*15+Math.sin(k*21+x)*8;
-     b(-10,-l,22,l,'#29474c');b(-8,-l,14,l-6,'#5d8088');b(-6,-l,9,l-10,'#d2e5ef');
-    }break;
-   case 'fence':b(0,0,w,4,'#ecf4fb');b(0,-3,10,15,'#574139');break;
+    oval(9,10,17,15,'#617989');oval(9,9,10,10,'#412e25');oval(8,8,7,7,'#75503a');break;
+   case 'fence':{
+    const len=Math.max(w,h),depth=Math.min(w,h);
+    if(h>w){c.translate(w,0);c.rotate(Math.PI/2);}
+    b(0,0,len,depth,'#392c27');b(0,2,len,depth-5,'#885737');
+    for(let j=0;j<len;j+=9){
+     b(j,2,2,depth-4,'#573829');b(j,0,Math.min(9,len-j),3+(j%4),'#dcebf4');
+    }
+    b(0,depth-3,len,2,'#594134');
+    for(const j of [0,Math.floor(len/2)]){b(j,-2,11,depth+4,'#48352c');b(j+1,0,9,depth-2,'#986b48');b(j,-2,11,6,'#eff8fc');}
+    break;
+   }
    case 'bed':b(6,6,w-12,h-12,'#c5c4b3');b(14,10,w-28,24,'#eee8cd');b(6,40,w-12,h-46,'#557575');b(6,40,w-12,7,'#9bb3a9');for(let j=54;j<h-10;j+=17)b(8,j,w-16,2,'#30484d68');
     for(let k=13;k<w-9;k+=16)b(k,47,2,h-55,'#bcccca44');
     b(17,12,w-34,3,'#fff9e8');b(10,h-20,w-20,7,'#943e32');break;
-   case 'rugtable':b(-20,-21,w+40,h+42,'#722f2c');b(-15,-16,w+30,h+32,'#ac704a');b(-11,-12,w+22,h+24,'#823834');b(0,0,w,h,'#533c30');b(3,3,w-6,h-6,'#ae8058');b(14,15,17,17,'#dbcdae');b(52,28,8,8,'#e6e4cf');break;
+   case 'glass':b(2,3,59,10,'#344650');b(3,4,57,8,'#99bdcb');b(3,4,57,2,'#d4ecf5');b(30,2,3,12,'#5b483d');break;
+   case 'rugtable':b(0,0,w,h,'#533c30');b(3,3,w-6,h-6,'#ae8058');b(14,15,17,17,'#dbcdae');b(52,28,8,8,'#e6e4cf');break;
+   case 'prep':
+    b(2,2,w-4,h-4,'#ad8b65');b(9,8,34,24,'#d9bd8e');b(11,10,30,2,'#f2d7a4');
+    oval(18,21,6,6,'#9f4833');oval(31,16,5,5,'#75834a');b(18,39,18,3,'#493b32');break;
+   case 'heater':
+    b(0,0,w,h,'#353738');b(3,2,w-6,h-4,'#645648');
+    for(let j=6;j<w-7;j+=6){b(j,3,3,h-6,'#c3b5a1');b(j+3,5,1,h-10,'#d58441');}
+    b(w-7,3,4,5,'#ae4732');break;
    case 'stove':
     b(0,0,w,h,'#182125');b(3,3,w-6,h-6,'#42494b');b(4,4,w-8,3,'#818884');
     for(const u of [w*.28,w*.73]){oval(u,19,11,11,'#202627');oval(u,19,8,8,'#696b66');oval(u,19,6,6,'#34383a');}
@@ -28632,7 +29334,13 @@ function paintWhiteout(c,t){
      if(k%3===0)b(u+2,v,4,5,'#284a3e');else oval(u+4,v+3,4,2,'#cbd0bc');
     }break;
    case 'crate':for(let j=0;j<5;j++)b(4+j*21,3,3,42,'#533e34');b(4,9,98,4,'#c29562');b(4,34,98,4,'#c29562');break;
-   case 'medical':b(3,3,w-6,h-6,'#d8dbce');b(58,23,24,8,'#a13d31');b(66,15,8,24,'#a13d31');break;
+   case 'medical':
+    b(3,3,w-6,h-6,'#d8dbce');b(5,5,w-10,2,'#f3efe6');
+    b(w/2-12,h/2-4,24,8,'#a13d31');b(w/2-4,h/2-12,8,24,'#a13d31');
+    if(w>160)for(const u of [18,w-64]){
+     b(u,10,46,h-20,'#909e99');b(u+2,12,42,h-24,'#b8cac2');
+     for(let j=0;j<4;j++){b(u+5+j*10,17,6,17,'#f1eddd');b(u+5+j*10,17,6,5,'#537682');}
+    }break;
    case 'counter':case 'tools':
     for(let i=8;i<h-4;i+=12)b(4,i,w-8,1,'#50332355');
     b(8,8,36,27,kind==='tools'?'#ac4636':'#343b3e');b(12,12,28,8,'#718887');
@@ -28651,26 +29359,203 @@ function paintWhiteout(c,t){
    case 'tire':
     oval(26,27,24,24,'#212328');oval(25,24,18,18,'#414249');oval(25,24,13,13,'#15191e');oval(25,24,9,9,'#806048');
     for(let k=0;k<16;k++)b(23+20*Math.cos(k*.393),22+20*Math.sin(k*.393),4,4,'#55565a');break;
+   case 'console':
+    b(0,0,w,h,'#21272a');b(3,3,w-6,h-6,'#475154');
+    for(let k=0;k<12;k++){
+     const u=10+k*10;b(u,7,5,5,k<4?'#ecad53':'#89af9a');b(u+1,18,2,37,'#182527');
+     b(u-1,22+(k*13)%26,6,5,'#d3d6c9');
+    }
+    for(let i=0;i<4;i++)oval(144,12+i*13,5,5,i===3?'#c65b48':'#21272a');break;
+   case 'screen':
+    b(0,0,w,h,'#475b5f');b(2,5,w-4,h-10,'#76a9a4');
+    for(let i=7;i<h-4;i+=10)b(2,i,w-4,3,'#bdd6cc');break;
+   case 'timber':
+    b(0,0,w,h,'#4d382a');
+    for(let j=2;j<h-7;j+=10){
+     const start=3+(j*7)%13,end=w-start-5-j%8;
+     b(start,j,end,9,j%4?'#b57b48':'#d79f65');b(start,j,end,2,'#ecc38b');
+     for(let i=24;i<end-25;i+=65)b(start+i,j+5,16+j%21,1,'#68432388');
+    }
+    for(const u of [38,w-47]){b(u,0,8,h,'#3a4140');b(u+1,0,2,h,'#878b80');}break;
+   case 'locker':case 'mail':{
+    const mail=kind==='mail',cols=Math.floor(w/(mail?31:43)),rows=mail?3:1;
+    b(0,0,w,h,'#252e32');
+    for(let i=0;i<cols;i++)for(let j=0;j<rows;j++){
+     const u=2+i*w/cols,v=2+j*h/rows,a=w/cols-4,d=h/rows-4;
+     b(u,v,a,d,mail?'#536779':'#52655e');b(u,v,a,2,'#a4b3aa');
+     if(mail){b(u+3,v+4,a-6,3,'#232d32');b(u+5,v+9,9,3,'#e1d6b5');}
+     else{for(let k=0;k<3;k++)b(u+8,v+7+k*4,a-16,2,'#2c3837');b(u+a-7,v+d-16,4,9,'#c4c7ba');}
+    }break;
+   }
+   case 'drum':
+    oval(23,23,23,23,'#291d1c');oval(23,22,21,21,'#a94c39');oval(23,22,18,18,'#653029');
+    oval(23,22,16,16,'#944431');oval(32,15,4,4,'#342c28');oval(32,15,2,2,'#b8ae98');break;
+   case 'toolcart':
+    b(0,0,w,h,'#43282a');b(3,3,w-6,h-6,'#a2372d');b(7,7,w-14,h-22,'#282e32');
+    for(let j=0;j<7;j++){b(12+j*9,11,4,25-j*2,'#a7b1b0');b(11+j*9,10,6,6,'#d6d4c2');}
+    b(18,h-10,w-36,3,'#d7b8a0');break;
+   case 'engine':
+    b(0,0,w,h,'#303738');b(4,4,w-8,h-8,'#645e50');
+    for(const u of [9,w-21])b(u,2,12,h-4,'#cd973c');
+    b(29,12,85,68,'#20282b');b(37,16,66,52,'#717d80');
+    for(let j=0;j<4;j++){oval(47+j*15,33,7,7,'#222b2c');b(42+j*15,48,9,14,'#abb2a8');}
+    oval(107,56,18,18,'#32373b');oval(107,56,11,11,'#576264');oval(107,56,5,5,'#161a1b');break;
+   case 'parcels':
+    for(let j=0;j<2;j++)for(let i=5;i<w-33;i+=36){
+     const v=4+j*(h/2-2);
+     b(i,v,33,h/2-5,'#563c2b');b(i+1,v+1,31,h/2-8,(i+j)%3?'#bd8856':'#d5ac73');
+     b(i+14,v+1,5,h/2-8,'#e4c596');b(i+3,v+5,9,7,'#eee9cf');
+    }break;
+   case 'cooler':
+    b(0,0,w,h,'#364a53');b(3,3,w-6,h-6,'#adc6c3');
+    for(let j=0;j<3;j++)for(let i=8;i<w-18;i+=17){
+     b(i,8+j*19,13,16,['#995956','#e0d4a4','#699180'][(j+i)%3]);b(i,13+j*19,13,5,'#e4e7d9');
+    }
+    for(let i=4;i<w-10;i+=53){b(i,4,4,h-8,'#506168');b(i+4,4,47,h-8,'#a6deed55');b(i+8,4,5,h-8,'#ffffff55');}break;
+   case 'produce':
+    for(let j=0;j<3;j++){
+     b(4+j*33,4,30,h-8,'#463a26');
+     for(let k=0;k<5;k++)for(let i=0;i<2;i++){
+      const u=12+j*33+i*13,v=11+k*11;oval(u,v,6,5,['#ac4934','#86a24d','#d7943b'][j]);b(u-3,v-3,3,2,'#ffffff66');
+     }
+    }break;
    case 'stage':
     for(let j=6;j<w-12;j+=16){b(j,6,2,h-12,'#694732');b(j,4,16,27,'#672531');b(j,4,9,24,'#933a39');}
-    for(const u of [24,w-84]){
-     b(u,44,60,78,'#222528');
-     for(const v of [64,99]){oval(u+30,v,16,16,'#454747');oval(u+30,v,11,11,'#191b1c');oval(u+30,v,5,5,'#64625e');}
-    }
-    b(w/2-36,66,72,53,'#4c322c');b(w/2-31,71,62,40,'#966445');b(w/2-15,78,29,24,'#ded6bd');break;
-   case 'truck':
-    b(0,0,w,h,'#202e33');b(5,5,w-10,h-10,'#52625f');b(8,34,w-16,24,'#223641');b(11,36,w-22,4,'#91afbc');
-    b(8,61,w-16,35,'#74827c');b(9,103,w-18,h-113,'#323d3c');
-    for(let j=13;j<w-14;j+=11)b(j,107,7,h-121,'#52605a');
-    if(w===96){b(6,60,w-14,33,'#dae5ec');b(9,104,w-18,h-116,'#c6d9e4');}break;
+    b(2,h-12,w-4,10,'#503226');b(2,h-14,w-4,3,'#d8a477');
+    for(let j=10;j<w-10;j+=22)b(j,h-9,2,7,'#36241e');
+    for(let j=0;j<3;j++){b(w/2-55+j*3,h-12+j*6,110-j*6,6,'#68432d');b(w/2-55+j*3,h-12+j*6,110-j*6,3,'#c19265');}
+    break;
+   case 'speaker':
+    b(0,0,w,h,'#13191d');b(2,2,w-4,h-13,'#363c41');b(3,3,w-6,2,'#555c61');
+    b(18,13,20,7,'#181c21');b(20,14,16,2,'#636665');
+    for(const u of [3,w-8])for(const v of [3,h-16])b(u,v,5,4,'#8c928b');
+    for(let j=3;j<w-3;j+=3)b(j,h-9,1,7,'#4c5458');
+    b(w/2-4,h-5,8,3,'#c9ae70');break;
+   case 'lectern':
+    b(2,2,w-4,h-4,'#78442a');b(5,5,w-10,h-12,'#af7750');b(3,h-7,w-6,3,'#4f3127');
+    b(21,8,25,24,'#dfd6b8');for(let j=12;j<29;j+=4)b(24,j,14,1,'#8a8069');
+    b(52,6,3,17,'#21252b');oval(53,23,4,5,'#22252a');break;
+
+  }
+  c.restore();
+}
+function buildWinterDebris(p){
+ const {x,y,w,h,kind}=p,glass=kind==='glass',pieces=[];
+ const metal=['speaker','console','locker','mail','cooler','engine','toolcart','tools','drum','stove','heater','medical','tire'].includes(kind);
+ const ceramic=kind==='sink'||kind==='toilet';
+ let seed=(x*733+y*191)>>>0;
+ const rand=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+ function add(type,u,v,a,b,angle,range,color){
+  const dir=rand()*Math.PI*2,r=range*(.35+.65*rand());
+  pieces.push({type,u,v,a,b,angle,color,dx:r*Math.cos(dir),dy:r*Math.sin(dir),
+   spin:(rand()-.5)*(type==='chunk'?1.6:6),lift:5+rand()*range*.7,duration:.24+rand()*.3});
+ }
+ let sprite;
+ if(!glass){
+  sprite=document.createElement('canvas');sprite.width=w;sprite.height=h;
+  paintWinterProp(sprite.getContext('2d'),{kind,x:0,y:0,w,h});
+  // Break the actual artwork into sections, retaining the original upholstery and fittings.
+  const [cols,rows]=({bed:[2,4],bench:w>h?[4,2]:[2,3],
+   goods:[3,2],counter:[3,2],rugtable:[2,2],crate:[4,2],fence:h>w?[1,4]:[3,1]})[kind]||[Math.ceil(w/40),Math.ceil(h/36)];
+  const a=w/cols,b=h/rows;
+  for(let i=0;i<cols;i++)for(let j=0;j<rows;j++)
+   add('chunk',(i+.5)*a,(j+.5)*b,a,b,0,Math.min(24,10+Math.min(a,b)*.4));
+  const slats=metal||ceramic?0:kind==='bed'?8:kind==='fence'?2:kind==='crate'?6:4;
+  for(let i=0;i<slats;i++)add('plank',rand()*w,rand()*h,Math.min(50,Math.max(w,h)*(.24+.24*rand())),4+rand()*5,
+   (h>w?Math.PI/2:0),21,i%2?'#916344':'#64442f');
+ }
+ const count=glass?30:Math.min(145,Math.ceil(6+w*h/175));
+ for(let i=0;i<count;i++)add(glass||ceramic?'shard':'chip',rand()*w,rand()*h,3+rand()*(glass?8:12),2+rand()*3,rand()*3,36,
+   ceramic?'#e2e1d1':metal?(i%3?'#30383b':'#8f9997'):glass?(i%2?'#dcf7ff':'#79a7b9'):(i%3?'#825537':'#c4915c'));
+ if(kind==='goods')for(let i=0;i<9;i++)add('can',10+i*10,12+rand()*25,8,12,0,34,['#a34732','#365d49','#d5a954'][i%3]);
+ if(kind==='counter'||kind==='rugtable'){
+  for(let i=0;i<(kind==='counter'?4:1);i++)add('paper',w*.46,h*.5,15,18,0,32,'#ede2c4');
+  for(let i=0;i<6;i++)add('shard',w*.77,h*.45,7,5,0,23,'#ede8db');
+ }
+ if(kind==='bed'||kind==='sofa')for(let i=0;i<25;i++)add('stuffing',rand()*w,rand()*h,5+rand()*7,5,0,30,'#e6dfcb');
+ return {sprite,pieces,rim:metal?'#848a8c':ceramic?'#eee9dc':'#d8a975'};
+}
+function drawWinterDebris(c,p,age){
+ const pad=56;
+ if(p.rubble){c.drawImage(p.rubble,p.x-pad,p.y-pad);return;}
+ p.debris ||= buildWinterDebris(p);
+ if(age>=.54){
+  const tile=document.createElement('canvas');
+  tile.width=Math.ceil(p.w)+pad*2;tile.height=Math.ceil(p.h)+pad*2;
+  const g=tile.getContext('2d');
+  g.translate(pad-p.x,pad-p.y);
+  paintWinterPieces(g,p,age);
+  tile.addEventListener('contextrestored',()=>{p.rubble=null;});
+  p.rubble=tile;p.debris=null;c.drawImage(tile,p.x-pad,p.y-pad);return;
+ }
+ paintWinterPieces(c,p,age);
+}
+function paintWinterPieces(c,p,age){
+ const {sprite,pieces}=p.debris;
+ c.save();c.translate(p.x,p.y);c.imageSmoothingEnabled=false;
+ for(const f of pieces){
+  const {a,b,type,color}=f,t=clamp(age/f.duration,0,1),s=1-(1-t)**3,lift=4*t*(1-t)*f.lift;
+  c.save();c.translate(f.u+f.dx*s,f.v+f.dy*s);
+  c.fillStyle='#211b1c55';c.fillRect(-a*.4,2-b*.3,a*.8,b*.65);
+  c.translate(0,-lift);c.rotate(f.angle+s*f.spin);c.translate(-a/2,-b/2);
+  if(type==='chunk'||type==='plank'){
+   c.beginPath();c.moveTo(0,0);c.lineTo(a,0);c.lineTo(.79*a,.29*b);c.lineTo(.96*a,.39*b);
+   c.lineTo(.75*a,.69*b);c.lineTo(.93*a,b);c.lineTo(0,b);c.lineTo(.13*a,.5*b);c.closePath();
+   c.fillStyle='#573b2a';c.fill();c.clip();
+   if(type==='chunk')c.drawImage(sprite,f.u-a/2,f.v-b/2,a,b,0,0,a,b);
+   else{c.fillStyle=color;c.fillRect(0,0,a,b-1);c.fillStyle='#d09c68';c.fillRect(0,0,a,1);}
+   c.strokeStyle=p.debris.rim;c.lineWidth=2;c.stroke();
+  }else{
+   c.fillStyle=color;
+   if(type==='shard'||type==='chip'){
+    c.beginPath();c.moveTo(0,0);c.lineTo(a,1);c.lineTo(type==='chip'?a*.8:2,b);c.lineTo(1,b*.7);c.fill();
+    c.fillStyle='#ffffff70';c.fillRect(0,0,a*.66,1);
+   }else{
+    c.fillRect(0,0,a,b);
+    if(type==='can'){c.fillStyle='#d7d8c4';c.fillRect(0,0,a,2);c.fillRect(1,4,a-2,4);}
+    if(type==='paper'){c.fillStyle='#938d7d';for(let j=4;j<14;j+=3)c.fillRect(2,j,a-5,1);}
+    if(type==='stuffing')c.fillRect(2,-2,a*.5,b+4);
+   }
   }
   c.restore();
  }
+ c.restore();
+}
+function drawWinterBreakables(viewWidth=W,viewHeight=H){
+ ctx.save();ctx.translate(-camera.x,-camera.y);
+ for(const p of winterScenery){
+  const {x,y,w,h,kind,hp}=p;
+  if(hp===null||x+w+48<camera.x||y+h+48<camera.y||x>camera.x+viewWidth+48||y>camera.y+viewHeight+48)continue;
+  if(hp>0){
+   paintWinterProp(ctx,p);
+   if(hp<WINTER_FURNITURE_HP&&kind!=='glass'){
+    ctx.save();ctx.translate(x+w*.5,y+h*.5);
+    if(labElapsed-p.hitAt<.09){ctx.fillStyle='#ffe3aa42';ctx.fillRect(-w/2,-h/2,w,h);}
+    for(let i=0;i<Math.ceil((WINTER_FURNITURE_HP-hp)/75);i++){
+     ctx.save();ctx.translate(Math.cos(i*4)*w*.22,Math.sin(i*4)*h*.19);ctx.rotate(.45+i*1.4);
+     ctx.fillStyle='#412c23';ctx.fillRect(-5,-1,10,2);ctx.fillStyle='#d0a16a';ctx.fillRect(-3,1,6,1);ctx.restore();
+    }
+    ctx.restore();
+   }
+   continue;
+  }
+  drawWinterDebris(ctx,p,labElapsed-p.brokenAt);
+ }
+ ctx.restore();
 }
 function clipWinterLight(x,y,r){
  ctx.beginPath();
- for(let i=0;i<96;i++){
-  const a=i*Math.PI/48,u=Math.cos(a),v=Math.sin(a);
+ const angles=[];
+ for(let i=0;i<96;i++)angles.push(i*Math.PI/48);
+ for(const p of labShadowCorners){
+  const dx=p.x-x,dy=p.y-y;
+  if(dx*dx+dy*dy>r*r)continue;
+  const a=Math.atan2(dy,dx),tau=2*Math.PI;
+  angles.push((a+tau-.00001)%tau,(a+tau+.00001)%tau);
+ }
+ angles.sort((a,b)=>a-b);
+ for(let i=0;i<angles.length;i++){
+  const a=angles[i],u=Math.cos(a),v=Math.sin(a);
   const dist=castLaboratoryShadowRay(x,y,u,v,r);
   if(!i)ctx.moveTo(u*dist,v*dist);else ctx.lineTo(u*dist,v*dist);
  }
@@ -28682,14 +29567,86 @@ function drawWinterLights(){
   if(p.x<-r||p.y<-r||p.x>W+r||p.y>H+r)return;
   ctx.save();ctx.translate(p.x,p.y);clipWinterLight(x,y,r);winterGlow(ctx,0,0,r,color);ctx.restore();
  }
- for(const {x,y,w,h,north,gap} of whiteoutRooms){
+ for(const x of [3992,4188])light(x,7568,115,'#ffb047bf');
+ for(const {x,y,w,h,north,porches} of whiteoutRooms){
   for(const side of [-1,1]){
-   light(x+w/2+side*(gap/2+17),north?y-5:y+h+5,92,'#ffb553a6');
+   for(const {cx,cy,angle,width} of porches){
+    const u=side*(width/2+17),cos=Math.cos(angle),sin=Math.sin(angle);
+    // Keep the porch fixture's beam on the exterior side of the sill.
+    ctx.save();ctx.translate(cx-camera.x,cy-camera.y);ctx.rotate(angle);
+    ctx.beginPath();ctx.rect(u-94,0,188,100);ctx.clip();
+    ctx.rotate(-angle);ctx.translate(camera.x-cx,camera.y-cy);
+    light(cx+u*cos-5*sin,cy+u*sin+5*cos,92,'#ffb553a6');
+    ctx.restore();
+   }
    light(x+(side<0?91:w-92),north?y+h-30:y+30,110,'#ffd79455');
   }
  }
- for(const p of winterScenery)if(p.kind==='stove')
+ for(const p of winterScenery)if((p.kind==='stove'||p.kind==='heater')&&p.hp>0)
   light(p.x+p.w/2,p.y+p.h-5,111+4*Math.sin(labElapsed*7+p.x),'#ff852595');
+}
+const winterOil=[];
+const OIL_BURN_TIME=12;
+function spillWinterOil(drum){
+ drum.leaked=true;
+ const sign=drum.y%3===0?-1:1;
+ const pool={x:drum.x+3,y:drum.y+23,start:labElapsed,lit:null,
+   patches:[[0,0,17,13],[-17,3*sign,22,14],[-43,6*sign,31,22],[-62,-4*sign,14,11],
+            [-48,-11*sign,16,10],[-72,13*sign,5,4],[-29,-17*sign,4,3]]};
+ winterOil.push(pool);
+}
+function oilScale(pool){
+ const t=clamp((labElapsed-pool.start)/1.6,0,1);
+ return .12+.88*(1-(1-t)**2);
+}
+function checkWinterOil(x0,y0,x1,y1){
+ for(const p of winterOil){
+  if(p.lit!==null||Math.min(x0,x1)>p.x+20||Math.max(x0,x1)<p.x-80||
+     Math.min(y0,y1)>p.y+32||Math.max(y0,y1)<p.y-32)continue;
+  const s=oilScale(p);
+  for(const [u,v,a,b] of p.patches){
+   const x=(x0-p.x-u*s)/(a*s),y=(y0-p.y-v*s)/(b*s);
+   const dx=(x1-x0)/(a*s),dy=(y1-y0)/(b*s);
+   const t=clamp(-(x*dx+y*dy)/(dx*dx+dy*dy||1),0,1);
+   if((x+t*dx)**2+(y+t*dy)**2<=1){
+    p.lit=labElapsed;playWinterSound('fire',.28);break;
+   }
+  }
+ }
+}
+function drawWinterOil(flames){
+ for(const pool of winterOil){
+  const {x,y}=worldToScreen(pool.x,pool.y);
+  if(x<-140||x>W+200||y<-140||y>H+140)continue;
+  const age=pool.lit===null?-1:labElapsed-pool.lit,s=oilScale(pool);
+  ctx.save();ctx.translate(x,y);
+  if(!flames){
+   ctx.scale(s,s);ctx.fillStyle=age>=OIL_BURN_TIME?'#26211ebd':'#171b22';
+   ctx.beginPath();
+   for(const [u,v,a,b] of pool.patches){ctx.moveTo(u+a,v);ctx.ellipse(u,v,a,b,0,0,2*Math.PI);}
+   ctx.fill();
+   if(age<0){
+    for(const [u,v,a,b] of pool.patches.slice(1,5)){
+     ctx.strokeStyle='#52636c';ctx.lineWidth=1.6;ctx.beginPath();ctx.ellipse(u,v,a-2,b-2,0,3.6,4.8);ctx.stroke();
+    }
+    ctx.fillStyle='#77607e';ctx.fillRect(-54,-3,18,2);ctx.fillStyle='#415e60';ctx.fillRect(-43,1,13,2);
+   }
+  }else if(age>=0&&age<OIL_BURN_TIME){
+   const fade=Math.min(1,(OIL_BURN_TIME-age)*1.5);
+   ctx.globalAlpha*=fade;
+   ctx.translate(-36*s,0);clipWinterLight(pool.x-36*s,pool.y,128);
+   winterGlow(ctx,0,0,110+7*Math.sin(age*13),'#ff7824af');ctx.translate(36*s,0);
+   for(let i=0;i<66;i++){
+    const [u,v,a,b]=pool.patches[1+i%4],phase=age*9+i*4.13;
+    const theta=i*2.4+Math.sin(i*37)*2;
+    const r=.46+.33*Math.sin(i*17)+.14*Math.sin(phase),px=s*(u+a*Math.cos(theta)*r),py=s*(v+b*Math.sin(theta)*r);
+    const size=(3.7+1.8*Math.cos(phase))*s;
+    ctx.fillStyle='#f04d17be';ctx.beginPath();ctx.arc(px,py,size,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle=i%3?'#ffc046':'#fff1ac';ctx.fillRect(px-size*.36,py-size*.36,size*.72,size*.72);
+   }
+  }
+  ctx.restore();
+ }
 }
 function drawWhiteoutFires(){
  for(const [x,y] of whiteoutFires){
@@ -28704,14 +29661,25 @@ function drawWhiteoutFires(){
   for(const angle of [-.72,.86]){
    ctx.save();ctx.rotate(angle);ctx.fillStyle='#592818';ctx.fillRect(-12,-3,24,6);ctx.fillStyle='#d48542';ctx.fillRect(-11,-2,22,2);ctx.restore();
   }
-  for(let i=0;i<5;i++){
-   const f=(labElapsed*.38+i/5)%1;
-   ctx.fillStyle='rgba(56,61,67,'+(.22*(1-f))+')';ctx.beginPath();ctx.arc(80*f+6*Math.sin(t*.2+i),-12-49*f,6+f*18,0,7);ctx.fill();
+  // Look into the drum. Flames contract toward the centre as they rise.
+  for(let i=0;i<11;i++){
+   const f=(labElapsed*(1.25+i%3*.23)+i*.618+x*.01)%1;
+   const a=i*2.4+.26*Math.sin(t+i),r=(1-f)*9;
+   const u=Math.round(r*Math.cos(a)),v=Math.round(r*Math.sin(a));
+   const size=2+Math.round(4*Math.sin(f*Math.PI));
+   ctx.fillStyle=i%2?'#ff7b13':'#ffad22';ctx.fillRect(u-size/2,v-size/2,size,size);
+   ctx.fillStyle='#fff1a1';ctx.fillRect(u-1,v-1,2,2);
   }
-  for(let i=0;i<6;i++){
-   const h=10+6*Math.sin(t+i*4),u=-9+i*3;
-   ctx.fillStyle='#ff8421';ctx.fillRect(u,-h,4,h+4);ctx.fillStyle='#ffe594';ctx.fillRect(u,-h*.55,3,h*.55+2);
-   const f=(labElapsed*.83+i/6)%1;ctx.fillStyle='rgba(255,217,111,'+(1-f)+')';ctx.fillRect(u+f*28,-12-f*43,2,2);
+  winterGlow(ctx,0,0,9+Math.sin(t),'#fff6bfee');
+  for(let i=0;i<9;i++){
+   const a=i*2.4+t*.06,f=(labElapsed*.76+i*.37)%1,r=5+f*21;
+   ctx.fillStyle='rgba(255,214,100,'+(1-f)+')';
+   ctx.fillRect(Math.cos(a)*r,Math.sin(a)*r,1.5,1.5);
+  }
+  for(let i=0;i<4;i++){
+   const f=(labElapsed*.42+i/4)%1,a=i*2.4+t*.07;
+   ctx.fillStyle='rgba(95,92,88,'+(.065*Math.sin(Math.PI*f))+')';ctx.beginPath();
+   ctx.arc(Math.cos(a)*7*f,Math.sin(a)*7*f,6+f*18,0,Math.PI*2);ctx.fill();
   }
   ctx.restore();
  }
@@ -28771,9 +29739,15 @@ function winterRoofImage(r){
   box(-4,8,8,half*.84+16,'#eff7fb');box(-half,5,half*2,8,trim);
   ctx.restore();
   // These openings expose the actual moving leaf and the panes below.
-  ctx.clearRect((w-gap)/2,north?0:h-16,gap,16);
+  ctx.save();ctx.translate(-r.x,-r.y);
+  for(const wall of r.exterior)paintWinterBeam(ctx,wall);
+  paintWinterCorners(ctx,r);
+  for(const {cx,cy,angle,width} of r.porches){
+   ctx.save();ctx.translate(cx,cy);ctx.rotate(angle);ctx.clearRect(-width/2,-16,width,16);ctx.restore();
+  }
+  ctx.restore();
   for(const dx of [60,w-123])ctx.clearRect(dx,north?h-16:0,63,16);
-  if(winterRoofCache.size>=5)winterRoofCache.delete(winterRoofCache.keys().next().value);
+  if(!teamSandbox.active&&winterRoofCache.size>=5)winterRoofCache.delete(winterRoofCache.keys().next().value);
   tile.addEventListener('contextrestored',()=>winterRoofCache.delete(r));
   winterRoofCache.set(r,tile);return tile;
 }
@@ -28787,7 +29761,7 @@ function winterSightPath(){
 function drawWinterRoofs(inside){
  for(const r of whiteoutRooms){
   const {x,y}=worldToScreen(r.x,r.y),{w,h,north,gap}=r;
-  if(x>=W||y>=H+64||x+w<=0||y+h<=-64)continue;
+  if(x>=W+64||y>=H+64||x+w<=-64||y+h<=-64)continue;
   if(!inside){
    const tile=winterRoofImage(r);if(!tile)continue;
    ctx.save();ctx.globalAlpha=.28;ctx.drawImage(tile,x,y);ctx.restore();
@@ -28795,11 +29769,12 @@ function drawWinterRoofs(inside){
    ctx.drawImage(tile,x,y);ctx.restore();
   }
   if(inside&&inside!==r)continue;
-  const half=gap/2+22,edge=north?y:y+h;
-  const nearPorch=Math.max(Math.abs(player.x-r.x-w/2)-half,Math.abs(player.y-r.y-(north?0:h))-54);
+  for(const {cx,cy,angle,width} of r.porches){
+  const half=width/2+22,dx=player.x-cx,dy=player.y-cy;
+  const nearPorch=Math.max(Math.abs(dx*Math.cos(angle)+dy*Math.sin(angle))-half,Math.abs(dy*Math.cos(angle)-dx*Math.sin(angle))-54);
   ctx.save();
   if(inside){ctx.beginPath();winterSightPath();ctx.clip();}
-  ctx.translate(x+w/2,edge);if(north)ctx.scale(1,-1);
+  ctx.translate(cx-camera.x,cy-camera.y);ctx.rotate(angle);
   // Single translucent pass over the player and the moving door.
   ctx.globalAlpha=.24+.73*smoothStep01(clamp((nearPorch-10)/76,0,1));
   ctx.fillStyle='#465463';ctx.fillRect(-half,54,half*2,6);
@@ -28810,6 +29785,7 @@ function drawWinterRoofs(inside){
    ctx.fillStyle='#e7f4fa';ctx.fillRect(-i-4,depth,4,54-depth);ctx.fillRect(i,depth,4,54-depth);
   }
   ctx.fillStyle='#eff7fb';ctx.fillRect(-3,0,6,54);ctx.restore();
+  }
  }
 }
 function drawWhiteoutSnow(inside=winterInterior()){
@@ -28832,11 +29808,12 @@ function drawWhiteoutSnow(inside=winterInterior()){
   ctx.clip('evenodd');
  }
  // When looking below the canopy, keep falling snow beyond its drip edge.
- for(const r of whiteoutRooms){
-  const edge=r.y+(r.north?0:r.h),half=r.gap/2+22;
-  if(Math.abs(player.x-r.x-r.w/2)>half+24||Math.abs(player.y-edge)>84)continue;
+ for(const r of whiteoutRooms)for(const {cx,cy,angle,width} of r.porches){
+  const half=width/2+22,vertical=Math.abs(angle)===Math.PI/2;
+  if(Math.abs(player.x-cx)>110||Math.abs(player.y-cy)>110)continue;
   ctx.beginPath();ctx.rect(0,0,W,H);
-  ctx.rect(r.x+r.w/2-half-camera.x,edge-camera.y-(r.north?54:0),half*2,54);
+  if(vertical)ctx.rect(cx-camera.x-(angle>0?54:0),cy-half-camera.y,54,half*2);
+  else ctx.rect(cx-half-camera.x,cy-camera.y-(angle?54:0),half*2,54);
   ctx.clip('evenodd');
  }
  ctx.fillStyle='rgba(221,239,255,'+(.12+.045*Math.sin(time*1.8))+')';ctx.fillRect(0,0,W,H);
@@ -29661,21 +30638,56 @@ function drawLaboratoryFloor(){
   }
  }
  trimLaboratoryChunkCache();
- if(activeFacilityMap==='whiteout'){drawWinterDetails();drawWinterLights();drawWhiteoutFires();}
+ if(activeFacilityMap==='whiteout'){drawWinterOil(false);drawWinterBreakables();drawWinterDetails();drawWinterLights();drawWhiteoutFires();drawWinterOil(true);}
  // Ground decal chunks are drawn by the existing drawWeaponDebris layer.
+}
+function winterShadowSurfaces(){
+ // Join coplanar faces before ray casting, without changing physical colliders.
+ const rows=new Map(),surfaces=[];
+ for(const w of walls){
+  if(w.visionTransparent)continue;
+  if(w.winterDoor?.progress>0){surfaces.push(w);continue;}
+  const horizontal=w.w>=w.h,key=horizontal?'h'+w.y+','+w.h:'v'+w.x+','+w.w;
+  if(!rows.has(key))rows.set(key,[]);
+  rows.get(key).push(w);
+ }
+ for(const [key,row] of rows){
+  const axis=key[0]==='h'?'x':'y',length=axis==='x'?'w':'h';
+  row.sort((a,b)=>a[axis]-b[axis]);
+  let face;
+  for(const w of row){
+   if(!face||w[axis]>face[axis]+face[length]+.001){
+    face={x:w.x,y:w.y,w:w.w,h:w.h};surfaces.push(face);
+   }else face[length]=Math.max(face[length],w[axis]+w[length]-face[axis]);
+  }
+ }
+ return surfaces;
 }
 function buildLaboratoryVisibilityIndex(){
  labShadowGrid.clear();labShadowCorners.length=0;labShadowWallCount=walls.length;
  labShadowX=labShadowY=NaN;labShadowStats.opaqueWalls=0;
  const cornerKeys=new Set();
- for(const wall of walls){
-  if(wall.visionTransparent)continue;
+ for(const block of activeFacilityMap==='whiteout'?winterShadowSurfaces():walls){
+  if(block.visionTransparent)continue;
+  let wall=block;
+  const d=block.winterDoor;
+  if(d&&d.parts.length>1){
+   if(d.parts[0]!==block)continue;
+   const panel=winterPanel(d),xs=[],ys=[];
+   for(const a of [0,panel.w])for(const b of [panel.y,-panel.y]){
+    const x=panel.cx+a*panel.ux-b*panel.uy,y=panel.cy+a*panel.uy+b*panel.ux;
+    labShadowCorners.push({x,y});xs.push(x);ys.push(y);
+   }
+   const x=Math.min(...xs),y=Math.min(...ys);
+   wall={x,y,w:Math.max(...xs)-x,h:Math.max(...ys)-y,panel,winterDoor:d};
+  }
   const entry={wall,stamp:0};labShadowStats.opaqueWalls++;
   for(let cy=Math.floor(wall.y/LAB_SHADOW_CELL);cy<=Math.floor((wall.y+wall.h)/LAB_SHADOW_CELL);cy++)
    for(let cx=Math.floor(wall.x/LAB_SHADOW_CELL);cx<=Math.floor((wall.x+wall.w)/LAB_SHADOW_CELL);cx++){
     const key=cx+','+cy;let cell=labShadowGrid.get(key);
     if(!cell){cell=[];labShadowGrid.set(key,cell);}cell.push(entry);
    }
+  if(wall.panel)continue;
   for(const x of [wall.x,wall.x+wall.w])for(const y of [wall.y,wall.y+wall.h]){
    const key=x+','+y;if(cornerKeys.has(key))continue;cornerKeys.add(key);labShadowCorners.push({x,y});
   }
@@ -29695,7 +30707,7 @@ function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=
   const cell=labShadowGrid.get(cx+','+cy);
   if(cell)for(const entry of cell){
    if(entry.stamp===serial)continue;entry.stamp=serial;labShadowStats.wallTests++;
-   const hit=rayRectDistance(ox,oy,ux,uy,entry.wall,distance);
+   const hit=entry.wall.panel?winterPanelRay(entry.wall.panel,ox,oy,ux,uy,distance):rayRectDistance(ox,oy,ux,uy,entry.wall,distance);
    if(hit<distance){distance=hit;surface=entry.wall;}
   }
   if(Math.min(tx,ty)>distance)break;
@@ -29704,12 +30716,21 @@ function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=
  // Roof cutaways stop at the near face, even when the wall itself is drawn.
  if(point){point.roofX=ox+ux*distance;point.roofY=oy+uy*distance;}
  if(showSurface&&surface&&activeFacilityMap==='whiteout'){
-  const endX=Math.abs(ux)<1e-10?Infinity:(surface.x+(ux>0?surface.w:0)-ox)/ux;
-  const endY=Math.abs(uy)<1e-10?Infinity:(surface.y+(uy>0?surface.h:0)-oy)/uy;
-  const visibleEnd=Math.min(endX,endY,distance+24);
-  if(point&&surface.winterDoor){
-   point.roofX=ox+ux*visibleEnd;point.roofY=oy+uy*visibleEnd;
-  }
+  const p=surface.panel;
+  const u=p?ux*p.ux+uy*p.uy:ux,v=p?uy*p.ux-ux*p.uy:uy;
+  const x=p?(ox-p.cx)*p.ux+(oy-p.cy)*p.uy:ox,y=p?(oy-p.cy)*p.ux-(ox-p.cx)*p.uy:oy;
+  const rect=p||surface;
+  const endX=Math.abs(u)<1e-10?Infinity:(rect.x+(u>0?rect.w:0)-x)/u;
+  const endY=Math.abs(v)<1e-10?Infinity:(rect.y+(v>0?rect.h:0)-y)/v;
+  // End-on views only expose a cap one wall thickness deep.
+  const vertical=rect.h>rect.w;
+  const entry=vertical?y+v*distance:x+u*distance;
+  const start=vertical?rect.y:rect.x;
+  const length=vertical?rect.h:rect.w;
+  const speed=Math.abs(vertical?v:u);
+  const endOn=entry<=start+.00001||entry>=start+length-.00001;
+  const cap=endOn&&speed>1e-9?distance+Math.min(rect.w,rect.h)/speed:reach;
+  const visibleEnd=Math.min(endX,endY,cap,reach);
   return visibleEnd;
  }
  return distance;
@@ -29721,7 +30742,8 @@ function updateLaboratoryVisibility(_dt){
  labShadowX=player.x;labShadowY=player.y;labShadowStats.updates++;
  labShadowStats.rays=0;labShadowStats.wallTests=0;labShadowAngles.length=0;
  const tau=Math.PI*2;
- for(let i=0;i<96;i++)labShadowAngles.push(i*tau/96);
+  const samples=activeFacilityMap==='whiteout'?192:96;
+  for(let i=0;i<samples;i++)labShadowAngles.push(i*tau/samples);
  // Rays on both sides of each corner prevent door edges stepping between coarse rays.
  for(const p of labShadowCorners){
   const x=p.x-player.x,y=p.y-player.y;if(x*x+y*y>LAB_SHADOW_REACH*LAB_SHADOW_REACH)continue;
@@ -29740,16 +30762,20 @@ function updateLaboratoryVisibility(_dt){
  labVisibility.length=count;
 }
 function drawLaboratoryOcclusion(){
- if(!labActive||labVisibility.length<3)return;
+ if((!labActive&&!teamSandbox.active)||labVisibility.length<3)return;
  ctx.save();ctx.beginPath();ctx.rect(0,0,W,H);
  for(let i=0;i<labVisibility.length;i++){const p=worldToScreen(labVisibility[i].x,labVisibility[i].y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);}
- ctx.closePath();ctx.fillStyle='#000';ctx.fill('evenodd');ctx.restore();
+ ctx.closePath();ctx.fillStyle='#000';ctx.fill('evenodd');
+ // Feather inward only. Hidden surfaces stay fully black.
+ ctx.lineJoin='round';ctx.strokeStyle='rgba(0,0,0,.13)';
+ for(const width of [6,3,1]){ctx.lineWidth=width;ctx.stroke();}
+ ctx.restore();
 }
 const facilityBaseUpdate=update,facilityBaseRender=render,facilityBaseFloor=drawMeleeSandboxFloor;
 const facilityBaseLighting=drawTestRoomLightingOverlay;
 drawTestRoomLightingOverlay=function(){
  if(labActive)drawLaboratoryOcclusion();else facilityBaseLighting();
- if(labActive&&activeFacilityMap==='whiteout'){
+ if(inWinterWorld()){
   const inside=winterInterior();
   drawWinterRoofs(inside);drawWhiteoutSnow(inside);
  }
@@ -29850,7 +30876,7 @@ function drawFacilityMissionSideCard(){
  const facilityTitle=activeFacilityMap==='depot'?'B4 / CONTAINMENT DEPOT':'B3 / RESEARCH FACILITY';
  if(activeFacilityMap==='whiteout'){
   const room=winterInterior();
-  lines.push('REC-01 / WHITEOUT','SIBERIA · 2069',room?.name||'VILLAGE','FREE ROAM');
+  lines.push('REC-01 / WHITEOUT','SIBERIA · 2069',room?.name||(player.y>7510?'SOUTH TRAIL':'VILLAGE'),'FREE ROAM');
  }else if(!labEntryUnlocked){lines.push(`${facilityTitle} · ${simulationEnemies.filter(a=>a.hp>0).length}`, 'MISSION · DESTROY TRANSMITTERS',`${transmittersDestroyed} / ${TRANSMITTERS.length}`,'Reinforcements continue until all are destroyed.');}
  else if(!missionObjectiveComplete){
   const ready=assignEntryAllies().filter(a=>a&&a.hp>0&&Math.hypot(a.x-LAB_ENTRANCE.x,a.y-LAB_ENTRANCE.y)<=115).length;
@@ -29871,7 +30897,7 @@ function drawFacilityMissionSideCard(){
 drawVerticalSideHud=function(){
  facilityBaseHud();
  drawFacilityMissionSideCard();
- if(labActive&&activeFacilityMap==='whiteout')drawWinterPrompt();
+ if(inWinterWorld())drawWinterPrompt();
  if(!labActive||inventory.open||playerDeath.active)return;
 };
 const facilityWeaponName=localizedWeaponName;
@@ -29942,7 +30968,7 @@ const facilityLayouts={
  ]
 };
 let facilityWideDoors=[];
-function rebuildFacilityGeometry(){
+function rebuildFacilityGeometry(geometryOnly=false){
  const isDepot=activeFacilityMap==='depot',rooms=isDepot?depotRooms:labRooms;
  const source=facilityLayouts[activeFacilityMap];
  rooms.splice(0,rooms.length,...source.map(r=>({...r})));
@@ -30040,7 +31066,7 @@ function rebuildFacilityGeometry(){
   }
  }
  for(let i=labProps.length-1;i>=0;i--){const p=labProps[i];if(p.y<1250)continue;if(!rooms.some(r=>p.x>=r.x&&p.y>=r.y&&p.x+p.w<=r.x+r.w&&p.y+p.h<=r.y+r.h)){if(p.wall){walls.splice(walls.indexOf(p.wall),1);MELEE_SANDBOX_COLLIDERS.splice(MELEE_SANDBOX_COLLIDERS.indexOf(p.wall),1);}labProps.splice(i,1);}}
- addFacilityRefreshments();
+ if(!geometryOnly)addFacilityRefreshments();
  sandboxWallGridCount=-1;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
  return rooms;
 }
@@ -30124,7 +31150,7 @@ function paintWideFacility(c){
   if(d.w>d.h){for(let x=d.x+10;x<d.x+d.w-5;x+=24)box(x,d.y+9,10,5,'#c2b883');}
   else for(let y=d.y+10;y<d.y+d.h-5;y+=24)box(d.x+9,y,5,10,'#c2b883');
  }
- for(const w of walls)if(!w.furniture){box(w.x+4,w.y+5,w.w,w.h,'#152323');box(w.x,w.y,w.w,w.h,'#687c74');box(w.x,w.y,w.w,3,'#adbaaa');}
+ for(const w of walls)if(!w.furniture&&!w.teamCustom){box(w.x+4,w.y+5,w.w,w.h,'#152323');box(w.x,w.y,w.w,w.h,'#687c74');box(w.x,w.y,w.w,3,'#adbaaa');}
  paintFacilityProps(c);
  const end=depot?depotExit:{x:labArmoryRoom.x+labArmoryRoom.w/2,y:labArmoryRoom.y+labArmoryRoom.h};
  text('EXIT',end.x,end.y-32,15,'#d0c78f');
@@ -30497,6 +31523,20 @@ sandboxEditor.style.cssText='position:fixed;right:10px;top:10px;bottom:10px;widt
 document.getElementById('pauseOverlay').parentNode?.appendChild(sandboxEditor);
 const sandboxHeader=document.createElement('div');sandboxHeader.style.cssText='position:sticky;top:-12px;z-index:2;background:#172124;padding:12px;margin:-12px -12px 12px;border-bottom:2px solid #9a916a';
 sandboxHeader.append(teamStatus,teamCostStatus,teamBudgetControls,teamBudgetNotice,teamGlobalActions);sandboxEditor.append(sandboxHeader);
+const teamMapPanel=document.createElement('div');
+teamMapPanel.style.cssText='display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:10px 0';
+const teamMapTitle=document.createElement('strong');teamMapTitle.textContent='전장 선택';
+teamMapTitle.style.gridColumn='1/-1';teamMapPanel.append(teamMapTitle);
+const teamMapButtons=new Map();
+for(const [id,label] of [['field','기본 전장'],['test','시스템 테스트룸'],['lab','연구소'],['depot','격리 물류동'],['whiteout','화이트아웃 · WHITEOUT']]){
+ const b=document.createElement('button');b.textContent=label;
+ if(id==='whiteout')b.style.gridColumn='1/-1';
+ b.onclick=()=>selectTeamMap(id);teamMapPanel.append(b);teamMapButtons.set(id,b);
+}
+const teamRoofHint=document.createElement('small');
+teamRoofHint.style.cssText='grid-column:1/-1;line-height:1.5;color:#d6c691';
+teamRoofHint.textContent='지붕 클릭 후 실내 배치 · Alt+클릭으로 닫기';
+teamMapPanel.append(teamRoofHint);sandboxEditor.append(teamMapPanel);
 for(const element of [teamFieldHint,sandboxTools,teamFields,teamActions])sandboxEditor.appendChild(element);
 teamFields.style.gridTemplateColumns='1fr';
 const returnToPlacement=document.createElement('button');returnToPlacement.textContent='전투 정지 · 배치 편집';battleBar.append(returnToPlacement);
@@ -30505,6 +31545,9 @@ returnToPlacement.onclick=()=>{
   const controlled=teamPlayerPlacement();
   if(controlled&&player.hp>0){controlled.spec.x=player.x;controlled.spec.y=player.y;}
   teamSandbox.editing=true;sandboxKeys.clear();
+  if(teamSandbox.mapId==='whiteout'){
+    teamSandbox.baseWalls=walls.slice(4).filter(w=>!w.teamCustom);
+  }
   fitTeamButton.hidden=false;
   keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=false;});
 };
@@ -30569,7 +31612,7 @@ function sandboxPointerWorld(event){const r=canvas.getBoundingClientRect(),v=tea
 canvas.addEventListener('wheel',event=>{
   if(!teamSandbox.active)return;
   event.preventDefault();event.stopImmediatePropagation();
-  if(player.battleTeam&&!teamSandbox.editing)return;
+  if(player.battleTeam&&!teamSandbox.editing&&player.hp>0)return;
   const before=sandboxPointerWorld(event),v=teamViewport();
   const min=Math.min(v.w/TEAM_FIELD_W,v.h/TEAM_FIELD_H);
   teamSandbox.zoom=clamp((teamSandbox.zoom||min)*Math.exp(-clamp(event.deltaY,-200,200)*.002),min,3);
@@ -30582,10 +31625,14 @@ for(const name of ['resize','fullscreenchange']){
   (name==='resize'?window:document).addEventListener(name,()=>{if(teamSandbox.active){resizeGameViewport();clampTeamCamera();}});
 }
 const fitTeamButton=document.createElement('button');fitTeamButton.textContent='맵 전체 보기';fitTeamButton.onclick=fitTeamField;battleBar.append(fitTeamButton);
-battleHint.textContent='  휠: 확대·축소 · WASD/방향키: 이동 · Shift: 빠르게 · Ctrl+좌드래그: 연속 배치 · Ctrl+우드래그: 연속 삭제';
+battleHint.textContent='  휠 확대 · WASD 이동 · Ctrl+좌/우 드래그로 연속 배치/삭제  ';
+battleBar.style.maxWidth='calc(100vw - 355px)';
+battleBar.style.fontSize='13px';
 canvas.addEventListener('pointerdown',event=>{
-  if(!teamSandbox.active||!teamSandbox.editing)return;
+  if(!teamSandbox.active||(!teamSandbox.editing&&player.battleTeam&&player.hp>0))return;
   event.preventDefault();event.stopImmediatePropagation();const p=sandboxPointerWorld(event);
+  if(event.button===0&&handleTeamRoof(p,event.altKey))return;
+  if(!teamSandbox.editing)return;
   if(event.button===0&&event.ctrlKey&&teamSandbox.tool==='unit'){
     teamFormToControl();
     fieldPaint={pointerId:event.pointerId,last:p,team:placingTeam,
@@ -30657,19 +31704,76 @@ for(const kind of ['pointerup','pointercancel'])canvas.addEventListener(kind,eve
   fieldDrag=null;
 },true);
 canvas.addEventListener('contextmenu',event=>{if(teamSandbox.active)event.preventDefault();});
+function selectTeamMap(id){
+ if(!teamSandbox.editing||id===teamSandbox.mapId||!teamMapButtons.has(id))return;
+ const t=teamSandbox;
+ t.layouts.set(t.mapId,{blue:teamBattleRoster.blue.slice(),red:teamBattleRoster.red.slice(),objects:t.objects,roofs:t.openRoofs});
+ const saved=t.layouts.get(id);
+ for(const side of ['blue','red'])teamBattleRoster[side].splice(0,teamBattleRoster[side].length,...(saved?.[side]||[]));
+ t.objects=saved?.objects||[];t.openRoofs=saved?.roofs||new Set();t.mapId=id;
+ t.initialDeployment=null;t.previewPlayerGear=null;
+ fieldDrag=fieldPaint=fieldErase=null;
+ loadTeamTerrain();syncPlacedTeamActors();fitTeamField();refreshTeamMenu();
+}
+function loadTeamTerrain(){
+ const t=teamSandbox,id=t.mapId;
+ clearSimulationEnemies();placedTeamActors.clear();
+ squadAllies.length=meleeDummies.length=testSubjects.length=shootingRangeDummies.length=0;
+ projectiles.length=thrownGrenades.length=grenadeFragments.length=soundEvents.length=enemyWeaponDrops.length=0;
+ WORLD_W=7200;WORLD_H=4800;labElapsed=0;labProps=[];labChats.length=0;
+ walls.length=MELEE_SANDBOX_COLLIDERS.length=0;
+ winterRoofCache.clear();t.overview=null;
+ activeFacilityMap=id;
+ if(id==='whiteout'){
+  setupWhiteout(true);
+  // Teams need connected routes before the first navigation query.
+  for(const d of winterDoors){
+   d.open=true;d.progress=1;
+   replaceWinterParts(d,winterDoorParts(d,1));
+  }
+ }
+ else if(id==='lab'||id==='depot')rebuildFacilityGeometry(true);
+ else if(id==='test')walls.push(...new Set([...t.walls,...t.colliders]));
+ TEAM_FIELD_W=id==='field'?WORLD_W/Math.SQRT2:WORLD_W;
+ TEAM_FIELD_H=id==='field'?WORLD_H/Math.SQRT2:WORLD_H;
+ t.baseWalls=walls.slice();installTeamFieldGeometry();
+ if(facilityMaps[id]){buildLaboratoryChunks();buildLaboratoryVisibilityIndex();}
+ for(const [key,b] of teamMapButtons){
+  b.style.background=key===id?'#c5ad70':'#293b3b';b.style.color=key===id?'#131e1c':'#eef3ed';
+  b.setAttribute?.('aria-pressed',String(key===id));
+ }
+ teamRoofHint.hidden=id!=='whiteout';
+ rebuildCombatSpatialHash();
+}
+function handleTeamRoof(p,alt){
+ const t=teamSandbox;
+ if(t.mapId!=='whiteout')return false;
+ const r=whiteoutRooms.find(r=>p.x>=r.x&&p.y>=r.y&&p.x<r.x+r.w&&p.y<r.y+r.h);
+ if(!r)return false;
+ if(!t.openRoofs.has(r.name))t.openRoofs.add(r.name);
+ else if(!t.editing||alt)t.openRoofs.delete(r.name);
+ else return false;
+ return true;
+}
 function installTeamFieldGeometry(){
   if(!teamSandbox.walls)teamSandbox.walls=walls.slice();
   const edge=24;
   const boundary=[{x:0,y:0,w:TEAM_FIELD_W,h:edge},{x:0,y:TEAM_FIELD_H-edge,w:TEAM_FIELD_W,h:edge},
     {x:0,y:edge,w:edge,h:TEAM_FIELD_H-edge*2},{x:TEAM_FIELD_W-edge,y:edge,w:edge,h:TEAM_FIELD_H-edge*2}];
-  const geometry=[...boundary,...teamSandbox.objects.map(o=>({...o}))];
+  sandboxWallGridCount=-1;labShadowWallCount=-1;
+  const geometry=[...boundary,...teamSandbox.baseWalls,...teamSandbox.objects.map(o=>({...o,teamCustom:true}))];
   walls.splice(0,walls.length,...geometry);MELEE_SANDBOX_COLLIDERS.splice(0,MELEE_SANDBOX_COLLIDERS.length,...geometry);
   simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
   for(const actor of [...simulationEnemies,...squadAllies]){actor.navPath=[];actor.pathTimer=0;actor.navGoalX=null;}
 }
 function startTeamSandbox(){
-  if(!teamSandbox.colliders)teamSandbox.colliders=MELEE_SANDBOX_COLLIDERS.slice();
-  installTeamFieldGeometry();
+  if(!teamSandbox.colliders){
+    teamSandbox.colliders=MELEE_SANDBOX_COLLIDERS.slice();teamSandbox.walls=walls.slice();
+    teamSandbox.previousMap=activeFacilityMap;
+    teamSandbox.previousArmor=START_CELL_ARMOR.active;
+    teamSandbox.savedLists=[meleeDummies,testSubjects,shootingRangeDummies,armoryPrimaryPickups,armorySidearmPickups,armoryMeleePickups,consumableItems].map(list=>[list,list.filter(item=>!item.battleTeam)]);
+  }
+  if(placedTeamActors.size)installTeamFieldGeometry();else loadTeamTerrain();
   teamSandbox.active=true;teamSandbox.editing=false;teamSandbox.result=null;teamResult.hidden=true;
   teamSandbox.previewPlayerGear=null;
   stopLocomotion(player);
@@ -30699,13 +31803,18 @@ function activateTeamPlayer(){
   return true;
 }
 battleBack.onclick=()=>{
-  teamSandbox.active=false;teamResult.hidden=true;sandboxKeys.clear();battleBar.hidden=true;
+  teamSandbox.active=false;teamSandbox.editing=false;teamResult.hidden=true;sandboxKeys.clear();battleBar.hidden=true;
   teamSandbox.deadCamera=null;
   if(teamSandbox.colliders)MELEE_SANDBOX_COLLIDERS.splice(0,MELEE_SANDBOX_COLLIDERS.length,...teamSandbox.colliders);
   if(teamSandbox.walls)walls.splice(0,walls.length,...teamSandbox.walls);
+  clearSimulationEnemies();placedTeamActors.clear();squadAllies.length=0;
+  for(const [list,items] of teamSandbox.savedLists||[])list.splice(0,list.length,...items);
+  activeFacilityMap=teamSandbox.previousMap;START_CELL_ARMOR.active=teamSandbox.previousArmor;
+  WORLD_W=7200;WORLD_H=4800;teamSandbox.overview=null;winterRoofCache.clear();labChunks=[];
+  sandboxWallGridCount=-1;labShadowWallCount=-1;
   teamSandbox.walls=null;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
   teamSandbox.colliders=null;gameStarted=false;gamePaused=false;player.battleTeam=null;
-  sandboxEditor.hidden=true;startScreen.classList.remove('hidden');teamMenu.hidden=true;refreshTeamMenu();refreshPauseButton();
+  rebuildCombatSpatialHash();sandboxEditor.hidden=true;startScreen.classList.remove('hidden');teamMenu.hidden=true;refreshTeamMenu();refreshPauseButton();
 };
 for(const kind of ['keydown','keyup'])window.addEventListener(kind,event=>{
   if(!teamSandbox.active)return;
@@ -30724,6 +31833,7 @@ const beforeSandboxUpdate=update,beforeSandboxRender=render;
 update=function(dt){
   if(!teamSandbox.active)return beforeSandboxUpdate(dt);
   dt=Math.min(dt,.05);
+  if(!teamSandbox.editing&&inWinterWorld()){labElapsed+=dt;updateWinterDoors(dt);}
   if(player.battleTeam&&!teamSandbox.editing){
     if(teamSandbox.result){updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);
       updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);return;}
@@ -30753,6 +31863,55 @@ update=function(dt){
   updateProjectiles(dt);updateGrenades(dt);updateBlood(dt);updateSurfaceBlood(dt);updateDamageNumbers(dt);updateTransientShotEffects(dt);updateSoundEvents(dt);
   checkTeamBattleResult();
 };
+// Reuse one reduced background when the view spans more tiles than the room cache.
+function teamTerrainOverview(){
+ const t=teamSandbox;
+ if(t.overview)return t.overview;
+ const tile=document.createElement('canvas');tile.width=WORLD_W/4;tile.height=WORLD_H/4;
+ const c=tile.getContext('2d');if(!c)return null;
+ c.scale(.25,.25);
+ if(t.mapId==='whiteout'){
+  for(const chunk of labChunks){
+   c.save();c.beginPath();c.rect(chunk.x,chunk.y,512,512);c.clip();
+   paintWhiteout(c,chunk);c.restore();
+  }
+ }else paintWideFacility(c);
+ tile.addEventListener('contextrestored',()=>{if(t.overview===tile)t.overview=null;});
+ return t.overview=tile;
+}
+function drawTeamTerrain(){
+ const t=teamSandbox;
+ if(t.mapId==='field'){drawWorldGrid({x:0,y:0,w:TEAM_FIELD_W,h:TEAM_FIELD_H},128,'#34413e');return;}
+ if(t.mapId==='test'){facilityBaseFloor();return;}
+ if(labShadowWallCount!==walls.length)buildLaboratoryVisibilityIndex();
+ if(W*H<512*512*10){drawLaboratoryFloor();return;}
+ const tile=teamTerrainOverview();
+ if(tile)ctx.drawImage(tile,-camera.x,-camera.y,WORLD_W,WORLD_H);
+ if(t.mapId==='whiteout'){
+  drawWinterOil(false);drawWinterBreakables();drawWinterDetails();drawWhiteoutFires();drawWinterOil(true);
+ }
+}
+function drawTeamCover(){
+ const t=teamSandbox;
+ if(!facilityMaps[t.mapId])return;
+ const winter=t.mapId==='whiteout';
+ if(winter)drawWinterCanopy();
+ if(!t.editing&&player.battleTeam&&player.hp>0){
+  updateLaboratoryVisibility(0);drawLaboratoryOcclusion();
+  if(winter){const inside=winterInterior();drawWinterRoofs(inside);drawWhiteoutSnow(inside);}
+  return;
+ }
+ if(!winter)return;
+ ctx.save();
+ for(const r of whiteoutRooms){
+  const x=r.x-camera.x,y=r.y-camera.y;
+  if(x>=W||y>=H||x+r.w<0||y+r.h<0)continue;
+  const roof=winterRoofImage(r);if(!roof)continue;
+  ctx.globalAlpha=t.openRoofs.has(r.name)?.18:1;
+  ctx.drawImage(roof,x,y);
+ }
+ ctx.restore();
+}
 function teamPlayerSightReach(){
   return simulationEnemySightReach(0,{weaponId:currentWeaponDef().id},1);
 }
@@ -30773,7 +31932,7 @@ render=function(){
   W=view.w/zoom;H=view.h/zoom;
   try{
   armSurfaceFrame++;bloodSurfaces.length=0;
-  drawWorldGrid({x:0,y:0,w:TEAM_FIELD_W,h:TEAM_FIELD_H},128,'#34413e');
+  drawTeamTerrain();
   for(const wall of walls.slice(0,4)){
     const p=worldToScreen(wall.x,wall.y);
     ctx.fillStyle='#586460';ctx.fillRect(p.x,p.y,wall.w,wall.h);
@@ -30796,6 +31955,7 @@ render=function(){
   }else if(player.battleTeam&&player.hp<=0)drawOneMeleeDummy(player,'');
   drawAirborneCasingsAboveWeapon();
   drawProjectiles();drawGrenades();drawShotEffects();drawPlasmaEffects();drawAirborneBloodDrops();drawAirborneBloodSprays();drawDamageNumbers();
+  drawTeamCover();
   }finally{W=screenW;H=screenH;ctx.restore();}
   if(player.battleTeam&&!teamSandbox.editing){
     if(player.hp>0&&!inventory.open)drawCrosshair();
@@ -30815,7 +31975,7 @@ teamRestart.onclick=()=>{
   projectiles.length=0;thrownGrenades.length=0;grenadeFragments.length=0;soundEvents.length=0;
   if(initial)for(const side of ['blue','red'])teamBattleRoster[side].push(...initial[side].map(s=>({...s})));
   teamSandbox.editing=true;
-  syncPlacedTeamActors();teamSandbox.result=null;teamResult.hidden=true;
+  loadTeamTerrain();syncPlacedTeamActors();teamSandbox.result=null;teamResult.hidden=true;
   teamSandbox.deadCamera=null;
   playerDeath.active=false;playerDeath.elapsed=0;
   keepTeamCameraOnLayoutChange(()=>{sandboxEditor.hidden=false;});
