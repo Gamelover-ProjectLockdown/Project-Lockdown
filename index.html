@@ -241,6 +241,8 @@ const diagnosticSettings={
   casingPersistence:readPreference('lockdownShowCasingPersistence','1')==='1',
   enemyAimPoints:readPreference('lockdownShowEnemyAimPoints','0')==='1',
   distanceRuler:readPreference('lockdownShowDistanceRuler','0')==='1',
+  infiniteMagazine:readPreference('lockdownShowInfiniteMagazine','0')==='1',
+  fps:readPreference('lockdownShowFps','0')==='1',
   playerInvincible:readPreference('lockdownShowPlayerInvincible','0')==='1',
   observerMode:readPreference('lockdownShowObserverMode','0')==='1',
   newWeaponSprites:readPreference('lockdownShowNewWeaponSprites','1')==='1'
@@ -252,11 +254,29 @@ for(const prefix of ['', 'pause']){
   panel.insertAdjacentHTML?.('beforeend',`<label class="diagnosticToggle"><input id="${prefix}EnemyAimPoints" type="checkbox"><span id="${prefix}EnemyAimPointsLabel">적 조준점</span></label>`);
   panel.insertAdjacentHTML?.('beforeend',`<label class="diagnosticToggle"><input id="${prefix}DistanceRuler" type="checkbox"><span id="${prefix}DistanceRulerLabel">화면 전체 거리 눈금</span></label>`);
   panel.insertAdjacentHTML?.('beforeend',`<label class="diagnosticToggle"><input id="${prefix}PlayerInvincible" type="checkbox"><span id="${prefix}PlayerInvincibleLabel">실험용 무적</span></label>`);
+  panel.insertAdjacentHTML?.('beforeend',`<label class="diagnosticToggle"><input id="${prefix}InfiniteMagazine" type="checkbox"><span id="${prefix}InfiniteMagazineLabel">InfiniteMagazine</span></label>`);
+  panel.insertAdjacentHTML?.('beforeend',`<label class="diagnosticToggle"><input id="${prefix}Fps" type="checkbox"><span id="${prefix}FpsLabel">Fps</span></label>`);
   panel.insertAdjacentHTML?.('beforeend',`<label class="diagnosticToggle"><input id="${prefix}ObserverMode" type="checkbox"><span>관찰용 투명 모드 / OBSERVER · 시각·소리 감지 제외</span></label>`);
   panel.insertAdjacentHTML?.('beforeend',`<label class="diagnosticToggle"><input id="${prefix}NewWeaponSprites" type="checkbox"><span>신형 무기 스프라이트 / NEW WEAPON ART · OFF = 구버전</span></label>`);
   panel.insertAdjacentHTML?.('beforeend',`<div class="diagnosticGrid"><label class="diagnosticToggle"><input id="${prefix}Energy" type="checkbox"><span id="${prefix}EnergyLabel">기력 게이지</span></label><label class="diagnosticToggle"><input id="${prefix}Adrenaline" type="checkbox"><span id="${prefix}AdrenalineLabel">아드레날린 게이지</span></label></div>`);
 }
+const fpsReadout=document.createElement('div');
+fpsReadout.style.cssText='position:absolute;top:6px;right:8px;z-index:9999;pointer-events:none;background:#091012d9;color:#d6f5cf;padding:3px 7px;font:bold 13px monospace;border-radius:3px';
+(document.body||document.getElementById('wrap')).appendChild(fpsReadout);
+let fpsStart=null,fpsFrames=0;
+function updateFpsReadout(now){
+  if(fpsStart===null||now-fpsStart>2000||now<fpsStart){
+    fpsStart=now;fpsFrames=0;fpsReadout.textContent='-- FPS';return;
+  }
+  fpsFrames++;
+  if(now-fpsStart>=500){
+    fpsReadout.textContent=Math.round(1000*fpsFrames/(now-fpsStart))+' FPS';
+    fpsStart=now;fpsFrames=0;
+  }
+}
 const diagnosticInputs={
+  infiniteMagazine:['InfiniteMagazine','pauseInfiniteMagazine'],
+  fps:['Fps','pauseFps'],
   gore:['Gore','pauseGore'],
   blood:['Blood','pauseBlood'],
   casingPersistence:['CasingPersistence','pauseCasingPersistence'],
@@ -278,6 +298,8 @@ const diagnosticInputs={
   casingCounts:['showCasingCounts','pauseShowCasingCounts']
 };
 function applyDiagnosticSettings(){
+  fpsReadout.hidden=!diagnosticSettings.fps;
+  if(fpsReadout.hidden)fpsStart=null;
   for(const [key,ids] of Object.entries(diagnosticInputs)){
     for(const id of ids)document.getElementById(id).checked=diagnosticSettings[key];
   }
@@ -316,7 +338,14 @@ function organizeSettingsPanel(panel,prefix){
   for(const name of ['masterVolume','musicVolume','langKo','fullscreenToggle'])put('general',id(name));
   for(const key of ['health','healthNumbers','damageNumbers','combineDamageNumbers','weapon','overhead','energy','adrenaline'])put('display',diagnosticInputs[key][prefix?1:0]);
   for(const key of ['gore','blood','casingPersistence'])put('effects',diagnosticInputs[key][prefix?1:0]);
-  for(const key of ['muzzleDirection','spread','casingCounts','enemyAimPoints','distanceRuler','playerInvincible','observerMode','newWeaponSprites'])put('debug',diagnosticInputs[key][prefix?1:0]);
+  for(const key of ['muzzleDirection','spread','casingCounts','enemyAimPoints','distanceRuler','playerInvincible','infiniteMagazine','fps','observerMode','newWeaponSprites'])put('debug',diagnosticInputs[key][prefix?1:0]);
+  const debugPair=document.createElement('div');
+  debugPair.style.cssText='display:grid;grid-template-columns:1fr 1fr';
+  const magazineRow=document.getElementById(prefix+'InfiniteMagazine')?.closest('.diagnosticToggle');
+  if(magazineRow){
+    magazineRow.before(debugPair);
+    debugPair.append(magazineRow,document.getElementById(prefix+'Fps').closest('.diagnosticToggle'));
+  }
   panel.prepend(tabs);for(const [key] of SETTINGS_PAGES)panel.appendChild(pages[key]);
   for(const grid of panel.querySelectorAll('.diagnosticGrid'))if(!grid.children.length)grid.remove();
 }
@@ -1197,6 +1226,8 @@ function setLanguage(language){
     document.getElementById(prefix+'AdrenalineLabel').textContent=korean?'아드레날린 게이지':'ADRENALINE GAUGE';
     document.getElementById(prefix+'EnemyAimPointsLabel').textContent=korean?'적 조준점':'ENEMY AIM POINTS';
     document.getElementById(prefix+'DistanceRulerLabel').textContent=korean?'화면 전체 거리 눈금':'FULL VIEW DISTANCE RULER';
+    document.getElementById(prefix+'InfiniteMagazineLabel').textContent=korean?'무한 탄창':'INFINITE MAGAZINE';
+    document.getElementById(prefix+'FpsLabel').textContent=korean?'FPS 표시':'SHOW FPS';
     document.getElementById(prefix+'PlayerInvincibleLabel').textContent=korean?'실험용 무적':'TEST INVINCIBILITY';
   }
   startButton.textContent=korean?'시스템 테스트':'SYSTEM TEST';
@@ -9103,7 +9134,7 @@ function firePlasmaPistol(projectileOwner='player',projectileSource=null){
   }
   plasmaLances.push({x:muzzle.x,y:muzzle.y,angle:muzzle.angle,length:beamDistance,
     power,penetrated:penetratedCount>0,penetratedCount,age:0,life:.42+.06*power});
-  pistol.hydrogen=Math.max(0,pistol.hydrogen-hydrogenCost);
+  if(projectileOwner!=='player'||!diagnosticSettings.infiniteMagazine)pistol.hydrogen=Math.max(0,pistol.hydrogen-hydrogenCost);
   pistol.thermalLock=cooling;
   pistol.plasmaLastShotPower=power;
   pistol.cooldown=cooling;
@@ -9215,15 +9246,18 @@ function firePistol(requestedBarrel=null,projectileOwner='player',projectileSour
   }
 
   const ammoId=pistol.chamberRound;
-  pistol.chamberRound=null;
+  const preserveAmmo=projectileOwner==='player'&&diagnosticSettings.infiniteMagazine;
+  if(!preserveAmmo)pistol.chamberRound=null;
   if(pistol.fireMode==='BURST'){
     pistol.burstHeldShots=(pistol.burstHeldShots||0)+1;
   }
   if(isDoubleBarrelId(def.id)){
     pistol.shotgunLastFiredBarrel=firedBarrel;
-    pistol.shotgunNextBarrel=1-firedBarrel;
-    pistol.shotgunFiredMask|=1<<firedBarrel;
-    pistol.shotgunSpent++;
+    if(!preserveAmmo){
+      pistol.shotgunNextBarrel=1-firedBarrel;
+      pistol.shotgunFiredMask|=1<<firedBarrel;
+      pistol.shotgunSpent++;
+    }else if(!pistol.shotgunFiredMask)pistol.shotgunNextBarrel=1-firedBarrel;
   }
   // 펌프액션은 발사 직후에는 빈 약실을 유지하고, 펌프 전후진이 끝날 때 다음 탄을 급탄한다.
   if(def.id==='pumpShotgun'){
@@ -9234,7 +9268,7 @@ function firePistol(requestedBarrel=null,projectileOwner='player',projectileSour
     pistol.pumpEjected=false;
     // With no tube shell to chamber, stop at the rear. The first reload shell
     // goes into the open ejection port before the forward stroke.
-    pistol.pumpHoldOpen=!pistol.magazine?.rounds.length;
+    pistol.pumpHoldOpen=!preserveAmmo&&!pistol.magazine?.rounds.length;
     pistol.pumpActionOpen=false;
     pistol.pumpCloseOnly=false;
     pistol.pumpPortQueued=false;
@@ -28079,6 +28113,7 @@ function loop(now){
   // Keep the animation clock alive if one unusual actor state fails for a frame.
   // Scheduling only after update/render made a single exception freeze the game.
   requestAnimationFrame(loop);
+  if(diagnosticSettings.fps)updateFpsReadout(now);
   if(gameCanvasContextLost)return;
   let framePhase='음악 처리';
   try{
