@@ -900,6 +900,8 @@ const NOISE_MEMORY_GUNSHOT=4.5;
 
 const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
 const normAngle=(angle)=>{
+  if(!Number.isFinite(angle))return 0;
+  if(Math.abs(angle)>Math.PI*4)angle%=2*Math.PI;
   while(angle>Math.PI)angle-=Math.PI*2;
   while(angle<-Math.PI)angle+=Math.PI*2;
   return angle;
@@ -1711,9 +1713,9 @@ function rebuildSurfaceBloodLayer(layer,marks){
 }
 
 // Store stains in each object's local coordinates so they follow its animation.
-function drawBloodSurface(owner,key,x,y,w,h){
+function drawBloodSurface(owner,key,x,y,w,h,transform=null){
   if(!diagnosticSettings.blood)return;
-  const matrix=ctx.getTransform();
+  const matrix=transform||ctx.getTransform();
   if(!matrix||!Number.isFinite(matrix.a))return;
   // 고해상도 백버퍼 배율은 제거하고 게임의 논리 좌표로 저장한다.
   const m={
@@ -1721,15 +1723,11 @@ function drawBloodSurface(owner,key,x,y,w,h){
     c:matrix.c/RENDER_SCALE,d:matrix.d/RENDER_SCALE,
     e:matrix.e/RENDER_SCALE,f:matrix.f/RENDER_SCALE
   };
-  const corners=[
-    {x:m.a*x+m.c*y+m.e,y:m.b*x+m.d*y+m.f},
-    {x:m.a*(x+w)+m.c*y+m.e,y:m.b*(x+w)+m.d*y+m.f},
-    {x:m.a*x+m.c*(y+h)+m.e,y:m.b*x+m.d*(y+h)+m.f},
-    {x:m.a*(x+w)+m.c*(y+h)+m.e,y:m.b*(x+w)+m.d*(y+h)+m.f}
-  ];
+  const ax=m.a*x,bx=m.a*(x+w),cy=m.c*y,dy=m.c*(y+h);
+  const ay=m.b*x,by=m.b*(x+w),cy2=m.d*y,dy2=m.d*(y+h);
   bloodSurfaces.push({owner,key,x,y,w,h,m,
-    minX:Math.min(...corners.map(p=>p.x)),maxX:Math.max(...corners.map(p=>p.x)),
-    minY:Math.min(...corners.map(p=>p.y)),maxY:Math.max(...corners.map(p=>p.y))});
+    minX:Math.min(ax,bx)+Math.min(cy,dy)+m.e,maxX:Math.max(ax,bx)+Math.max(cy,dy)+m.e,
+    minY:Math.min(ay,by)+Math.min(cy2,dy2)+m.f,maxY:Math.max(ay,by)+Math.max(cy2,dy2)+m.f});
   let motions=surfaceBloodMotion.get(owner);
   if(!motions){motions={};surfaceBloodMotion.set(owner,motions);}
   const worldE=m.e+camera.x,worldF=m.f+camera.y;
@@ -4046,7 +4044,15 @@ function castVisibilityRay(ox,oy,angle,maxDistance){
   return distance;
 }
 
+// Lab and team maps install the same rectangles in both lists. Other modes
+// may have extra physical colliders, so keep the original wall list there.
+function indexedWorldWalls(){
+  return walls.length>48&&walls.length===MELEE_SANDBOX_COLLIDERS.length&&
+    walls[0]===MELEE_SANDBOX_COLLIDERS[0]&&walls.at(-1)===MELEE_SANDBOX_COLLIDERS.at(-1)&&
+    (teamSandbox.active||labActive);
+}
 function lineBlocked(x1,y1,x2,y2){
+  if(indexedWorldWalls())return indexedSegmentBlocked(x1,y1,x2,y2,0,false,true);
   const dx=x2-x1;
   const dy=y2-y1;
   const distance=Math.hypot(dx,dy);
@@ -5713,10 +5719,13 @@ function rebuildCombatSpatialHash(){
   }
 }
 function combatSubjectsAlongSegment(x1,y1,x2,y2,padding=24){
+  if(!Number.isFinite(x1+y1+x2+y2+padding))return [];
   const minX=Math.floor((Math.min(x1,x2)-padding)/COMBAT_SPATIAL_CELL);
   const maxX=Math.floor((Math.max(x1,x2)+padding)/COMBAT_SPATIAL_CELL);
   const minY=Math.floor((Math.min(y1,y2)-padding)/COMBAT_SPATIAL_CELL);
   const maxY=Math.floor((Math.max(y1,y2)+padding)/COMBAT_SPATIAL_CELL);
+  if(Math.max(Math.abs(minX),Math.abs(maxX),Math.abs(minY),Math.abs(maxY))>1024)
+    return testSubjects.filter(actorCanReceiveHit);
   const result=[];
   for(let cy=minY;cy<=maxY;cy++)for(let cx=minX;cx<=maxX;cx++){
     const bucket=combatSubjectGrid.get(`${cx},${cy}`);
@@ -6440,6 +6449,7 @@ function restoreCombatRigState(state,saved){
   Object.assign(state,saved);
 }
 function withGuardWeaponContext(guard,callback,weaponTick=false){
+  const poseOnly=weaponTick==='pose';
   if(!guard||!guard.weaponState)return false;
 
   const savedPistol=pistol;
@@ -6455,7 +6465,7 @@ function withGuardWeaponContext(guard,callback,weaponTick=false){
   if(weaponTick){for(const key of guardTickPlayerKeys)savedPlayer[key]=player[key];}
   else Object.assign(savedPlayer,player);
   const previousHostilePlayerSnapshot=guardHostilePlayerSnapshot;
-  if(guard.customEnemy)guardHostilePlayerSnapshot={...savedPlayer,__actualActor:player};
+  if(guard.customEnemy&&!poseOnly)guardHostilePlayerSnapshot={...savedPlayer,__actualActor:player};
   const savedInventoryMagazines=inventory.magazines;
   const savedInventoryLoose=inventory.loose;
   const savedSelectedMagazineByType=inventory.selectedMagazineByType;
@@ -6470,8 +6480,9 @@ function withGuardWeaponContext(guard,callback,weaponTick=false){
   };
   const savedWeaponSwitch=Object.assign(frame.switch,weaponSwitch);
   const sharedActorRig=guard.customCompanion||guard.customEnemy;
+  const fullRig=!!(guard.meleeEquipped||guard.gunMeleeRig);
   const savedCombatStates=sharedActorRig?[meleeState,meleeMotion,knifeState,longswordState,pistolMelee,smgMelee,rifleMelee,shotgunMelee,shoulderCharge,consumption].map(state=>[state,
-    (guard.meleeEquipped||guard.gunMeleeRig)?cloneCombatRigState(state):{active:state.active,attack:state.attack,recovery:state.recovery}]):[];
+    fullRig?(poseOnly?{...state}:cloneCombatRigState(state)):{active:state.active,attack:state.attack,recovery:state.recovery}]):[];
   for(const [state] of savedCombatStates){state.active=false;state.attack=null;state.recovery=0;}
   if(sharedActorRig){
     keys.delete('KeyR');
@@ -6557,6 +6568,7 @@ function withGuardWeaponContext(guard,callback,weaponTick=false){
   let result=false;
   try{
     result=callback();
+    if(poseOnly)return result;
     if(sharedActorRig){guard.energy=player.energy;guard.adrenaline=player.adrenaline;}
     if(sharedActorRig&&guard.meleeEquipped){
       guard.knifeRig=cloneCombatRigState(knifeState);guard.swordRig=cloneCombatRigState(longswordState);
@@ -6597,7 +6609,10 @@ function withGuardWeaponContext(guard,callback,weaponTick=false){
     Object.assign(mouse,savedMouse);
     Object.assign(magazinePickup,savedMagazinePickup);
     Object.assign(weaponSwitch,savedWeaponSwitch);
-    for(const [state,saved] of savedCombatStates)restoreCombatRigState(state,saved);
+    for(const [state,saved] of savedCombatStates){
+      if(fullRig)restoreCombatRigState(state,saved);
+      else Object.assign(state,saved);
+    }
   }
   return result;
 }
@@ -6629,13 +6644,13 @@ function actorVitality(actor){
 function isCriticallyWoundedEnemy(actor){
   return !!actor&&actor.hp>0&&actorVitality(actor)<=0;
 }
-function visibleLivingTeammates(actor){
+function visibleLivingTeammates(actor,required=Infinity){
   const roster=actor?.isAlly?squadAllies:simulationEnemies;
   if(!Array.isArray(roster))return 0;
   let count=0;
   for(const mate of roster){
     if(!mate||mate===actor||mate.hp<=0)continue;
-    if(simulationEnemyCanSeePlayer(actor,mate))count++;
+    if(simulationEnemyCanSeePlayer(actor,mate)&&++count>=required)return count;
   }
   if(teamSandbox.active&&player.hp>0&&player.battleTeam===actor?.battleTeam&&
     simulationEnemyCanSeePlayer(actor,player))count++;
@@ -6643,7 +6658,7 @@ function visibleLivingTeammates(actor){
 }
 function aiRecoveryPolicy(actor,vitality){
   const superActor=isSuperPhysiology(actor);
-  const allies=visibleLivingTeammates(actor);
+  const allies=visibleLivingTeammates(actor,superActor?1:2);
   const allyTrigger=allies>=(superActor?1:2);
   const kind=actor.enemyKind||actor.systemProfileId||actor.enemyType?.id;
   // The solo super-soldier fallback is health based. The incomplete variant
@@ -6813,7 +6828,7 @@ function updateAIInjection(actor,dt,threat){
   const policy=aiRecoveryPolicy(actor,vitality);
   const superMedic=policy.superActor;
   const threatDistance=threat?.hp>0?Math.hypot(threat.x-actor.x,threat.y-actor.y):Infinity;
-  const directPressure=threat?.hp>0&&threatDistance<240&&
+  const directPressure=actor.vitalTerminal&&threat?.hp>0&&threatDistance<240&&
     !lineBlocked(threat.x,threat.y,actor.x,actor.y);
   // A depleted biological bar always wins over pressure or ally-count rules.
   // Conversely, a superhuman at the last 1,000 HP keeps firing instead of
@@ -12950,7 +12965,7 @@ function drawGuardSharedWeapon(subject,soldier,phase='all',sleeveOverride=null){
 
     // 총 자체도 플레이어 weaponSwitch 보간을 그대로 사용해 허리 쪽에서 앞으로 올라온다.
     if(phase!=='arms')drawPistolWeapon(rig);
-  });
+  },'pose');
 }
 
 
@@ -13186,7 +13201,7 @@ function drawLimbSegment(x1,y1,x2,y2,width,color){
     const ma=matrix.a/RENDER_SCALE,mb=matrix.b/RENDER_SCALE;
     owner.armHitSegments.push({a:local(me,mf),b:local(me+ma*length,mf+mb*length),radius:(width+1)/2});
   }
-  drawBloodSurface(owner,'arm'+frame.count++,0,-width/2,length,width);
+  drawBloodSurface(owner,'arm'+frame.count++,0,-width/2,length,width,matrix);
   ctx.restore();
 }
 
@@ -15983,7 +15998,7 @@ function drawWorkbenchMagazine(magazine,def,x,top){
   let springY=followerY+5;
   ctx.moveTo(followerX,springY);
   let side=1;
-  while(springY<bottom-17){
+  while(Number.isFinite(springY)&&springY<bottom-17&&springY+8>springY){
     springY=Math.min(bottom-17,springY+8);
     ctx.lineTo(x+curveAt(springY)+side*15,springY);
     side*=-1;
@@ -18857,7 +18872,8 @@ function updateMeleeDummyBleeding(target,dt){
   if(!target||target.hp<=0||!(target.bleedTimer>0))return;
   target.bleedTimer=Math.max(0,target.bleedTimer-dt);
   target.bleedAccumulator=(target.bleedAccumulator||0)+dt;
-  const interval=target.bleedInterval||.2;
+  const interval=target.bleedInterval>=.01&&Number.isFinite(target.bleedInterval)?target.bleedInterval:.2;
+  if(!Number.isFinite(target.bleedAccumulator)||target.bleedAccumulator>10)target.bleedAccumulator=0;
   while(target.bleedAccumulator>=interval&&target.bleedTimer>0&&target.hp>0){
     target.bleedAccumulator-=interval;
     const surface=target.bleedSurfaceAngle||0;
@@ -23394,12 +23410,13 @@ function ensureSandboxWallGrid(){
 function circleTouchesTestRoomWall(x,y,r,aboveLowObstacles=false){
   return !!testRoomCircleWall(x,y,r,aboveLowObstacles);
 }
-function testRoomCircleWall(x,y,r,aboveLowObstacles){
+function testRoomCircleWall(x,y,r,aboveLowObstacles,route=false){
+  if(!(Math.abs(x)+Math.abs(y)+r<1e6))return null;
   ensureSandboxWallGrid();
   for(let cy=Math.floor((y-r)/128);cy<=Math.floor((y+r)/128);cy++){
     for(let cx=Math.floor((x-r)/128);cx<=Math.floor((x+r)/128);cx++){
       const bucket=sandboxWallGrid.get(cx+','+cy);
-      if(bucket)for(const wall of bucket)if(!(aboveLowObstacles&&wall.lowObstacle)&&circleRectOverlap(x,y,r,wall))return wall;
+      if(bucket)for(const wall of bucket)if(!(route&&wall.winterDoor)&&!(aboveLowObstacles&&wall.lowObstacle)&&circleRectOverlap(x,y,r,wall))return wall;
     }
   }
   return false;
@@ -23431,6 +23448,7 @@ function rebuildSimulationBodyGrid(){
 }
 function nearbySimulationBodies(actor,radius=80){
   const result=actor._nearbyBodies||(actor._nearbyBodies=[]);result.length=0;
+  if(!(Math.abs(actor.x)+Math.abs(actor.y)+radius<1e6))return result;
   for(let cy=Math.floor((actor.y-radius)/80);cy<=Math.floor((actor.y+radius)/80);cy++){
     for(let cx=Math.floor((actor.x-radius)/80);cx<=Math.floor((actor.x+radius)/80);cx++){
       const bucket=simulationBodyGrid.get(cx+','+cy);if(!bucket)continue;
@@ -24693,7 +24711,7 @@ function updateSimulationEnemyWeaponContact(enemy,dt){
     return false;
   }
   const rendered=enemy.customEnemy
-    ?(guardWeaponContextActor===enemy?buildPistolRig().pose:withGuardWeaponContext(enemy,()=>buildPistolRig().pose))
+    ?(guardWeaponContextActor===enemy?buildPistolRig().pose:withGuardWeaponContext(enemy,()=>buildPistolRig().pose,'pose'))
     :simulationEnemyPistolPose(enemy).local;
   // 현재 접힘을 제거한 원래 스프라이트에서 접촉을 다시 계산한다.
   const raw={...rendered,
@@ -24704,7 +24722,9 @@ function updateSimulationEnemyWeaponContact(enemy,dt){
   // Do not run full arm/head sprite tests once per gun pixel against remote actors.
   const profile=firearmCollisionProfile(WEAPON_BY_ID[enemy.pistolState?.weaponId]||WEAPON_BY_ID.pistol);
   const reach=Math.hypot(raw.gunX,raw.gunY)+Math.max(Math.abs(profile.rear),Math.abs(profile.front))+profile.width+9;
-  const nearWalls=MELEE_SANDBOX_COLLIDERS.filter(w=>
+  const candidates=MELEE_SANDBOX_COLLIDERS.length>48
+    ?winterNearbyWalls(enemy.x,enemy.y,enemy.x,enemy.y,reach):MELEE_SANDBOX_COLLIDERS;
+  const nearWalls=candidates.filter(w=>
     !w.lowObstacle&&!w.armoryTable&&circleRectOverlap(enemy.x,enemy.y,reach,w));
   if(!nearWalls.length){
     enemy.cachedWeaponContact=false;
@@ -25398,7 +25418,7 @@ function simulationEnemyAimReadiness(enemy,targetAngle,closeCombat=false,distant
   const renderedFireAngle=withGuardWeaponContext(enemy,()=>{
     const pose=pistolPoseAt(currentReloadProgress(currentWeaponDef()));
     return player.bodyAngle+pose.turn;
-  });
+  },'pose');
   const cursorAngle=enemy.aiAimVisible&&Number.isFinite(enemy.aiAimAngle)?enemy.aiAimAngle:targetAngle;
   const weaponError=Math.abs(normAngle(cursorAngle-renderedFireAngle));
   const bodyError=Math.abs(normAngle(targetAngle-enemy.bodyAngle));
@@ -25428,7 +25448,8 @@ function simulationNavBlocked(cx,cy){
   if(simulationNavBlockedCache.has(key))return simulationNavBlockedCache.get(key);
   const x=(cx+.5)*SIM_NAV_CELL,y=(cy+.5)*SIM_NAV_CELL;
   const blocked=x<SIM_NAV_RADIUS||y<SIM_NAV_RADIUS||x>WORLD_W-SIM_NAV_RADIUS||y>WORLD_H-SIM_NAV_RADIUS||
-    walls.some(wall=>!wall.winterDoor&&circleRectOverlap(x,y,SIM_NAV_RADIUS,wall));
+    (indexedWorldWalls()?!!testRoomCircleWall(x,y,SIM_NAV_RADIUS,false,true):
+      walls.some(wall=>!wall.winterDoor&&circleRectOverlap(x,y,SIM_NAV_RADIUS,wall)));
   simulationNavBlockedCache.set(key,blocked);
   return blocked;
 }
@@ -25531,7 +25552,37 @@ function findSimulationPath(startX,startY,goalX,goalY){
 function simulationRouteBlocked(x1,y1,x2,y2,radius=SIM_NAV_RADIUS){
   return simulationMovementLineBlocked(x1,y1,x2,y2,radius,true);
 }
+// Scan only grid cells touched by the swept segment. Each row includes the
+// full actor radius on both axes, then uses the original exact ray test.
+function indexedSegmentBlocked(x1,y1,x2,y2,radius,route,vision){
+  const dx=x2-x1,dy=y2-y1,distance=Math.hypot(dx,dy);
+  if(distance<.001)return false;
+  if(!Number.isFinite(distance+radius))return true;
+  const ux=dx/distance,uy=dy/distance,limit=distance-(vision?2:.01);
+  const pad=radius+.00001,expanded={x:0,y:0,w:0,h:0};
+  const top=Math.max(-1,Math.floor((Math.min(y1,y2)-pad)/128));
+  const bottom=Math.min(Math.ceil(WORLD_H/128),Math.floor((Math.max(y1,y2)+pad)/128));
+  ensureSandboxWallGrid();
+  for(let row=top;row<=bottom;row++){
+    const enter=dy?clamp((row*128-pad-y1)/dy,0,1):0;
+    const exit=dy?clamp(((row+1)*128+pad-y1)/dy,0,1):1;
+    const a=x1+dx*enter,b=x1+dx*exit;
+    const left=Math.max(-1,Math.floor((Math.min(a,b)-pad)/128));
+    const right=Math.min(Math.ceil(WORLD_W/128),Math.floor((Math.max(a,b)+pad)/128));
+    for(let col=left;col<=right;col++){
+      const bucket=sandboxWallGrid.get(col+','+row);
+      if(!bucket)continue;
+      for(const w of bucket){
+        if(vision?w.visionTransparent:route&&w.winterDoor)continue;
+        if(radius){expanded.x=w.x-radius;expanded.y=w.y-radius;expanded.w=w.w+2*radius;expanded.h=w.h+2*radius;}
+        if(rayRectDistance(x1,y1,ux,uy,radius?expanded:w,distance)<limit)return true;
+      }
+    }
+  }
+  return false;
+}
 function simulationMovementLineBlocked(x1,y1,x2,y2,radius=SIM_NAV_RADIUS,route=false){
+  if(MELEE_SANDBOX_COLLIDERS.length>48)return indexedSegmentBlocked(x1,y1,x2,y2,radius,route,false);
   const dx=x2-x1,dy=y2-y1,distance=Math.hypot(dx,dy);
   if(distance<.001)return false;
   const ux=dx/distance,uy=dy/distance;
@@ -28018,7 +28069,7 @@ document.getElementById('wrap').appendChild(frameFailureNotice);
 function advanceGameFrame(elapsed){
   // Catch up ordinary slow frames without feeding a large unstable step into arm/recoil springs.
   // Bound long tab suspensions so returning to the game cannot simulate seconds of unseen combat.
-  const duration=Math.min(.1,Math.max(0,elapsed));
+  const duration=Number.isFinite(elapsed)?Math.min(.1,Math.max(0,elapsed)):0;
   const steps=Math.max(1,Math.ceil(duration/(1/60)));
   for(let i=0;i<steps;i++)update(duration/steps);
 }
@@ -28365,6 +28416,7 @@ canvas.addEventListener('contextrestored',()=>{
    applySandboxCameraZoom.layer=null;
    applySandboxCameraZoom.layerCtx=null;
  }
+ teamSandbox.cover=null;teamSandbox.overview=null;winterRoofCache.clear();
  for(const chunk of labChunks){chunk.image=null;chunk.lastUsed=0;}
 });
 const LAB_SHADOW_CELL=256,LAB_SHADOW_REACH=1800;
@@ -28635,11 +28687,12 @@ function aimedWinterWood(){
  return winterScenery.find(p=>p.hp>0&&p.kind!=='glass'&&x>=p.x&&x<=p.x+p.w&&y>=p.y&&y<=p.y+p.h&&winterReachablePoint(x,y,p,true))||null;
 }
 function winterNearbyWalls(x,y,tx,ty,pad=0){
+ if(!Number.isFinite(x+y+tx+ty+pad))return [];
  ensureSandboxWallGrid();
  const left=Math.min(x,tx)-pad,right=Math.max(x,tx)+pad,top=Math.min(y,ty)-pad,bottom=Math.max(y,ty)+pad;
  const nearby=[];
- for(let row=Math.floor(top/128);row<=Math.floor(bottom/128);row++)
-  for(let col=Math.floor(left/128);col<=Math.floor(right/128);col++){
+ for(let row=Math.max(-1,Math.floor(top/128));row<=Math.min(Math.ceil(WORLD_H/128),Math.floor(bottom/128));row++)
+  for(let col=Math.max(-1,Math.floor(left/128));col<=Math.min(Math.ceil(WORLD_W/128),Math.floor(right/128));col++){
    const bucket=sandboxWallGrid.get(col+','+row);
    if(bucket)for(const wall of bucket){
     if(wall.windowSill||wall.x>right||wall.y>bottom||wall.x+wall.w<left||wall.y+wall.h<top||nearby.includes(wall))continue;
@@ -28868,15 +28921,16 @@ function forVisibleWinterCrowns(x0,y0,w,h,paint){
    }
   }
 }
-function drawWinterCanopy(){
- ctx.save();ctx.imageSmoothingEnabled=false;
- const alpha=ctx.globalAlpha;
+function drawWinterCanopy(target=ctx){
+ target.save();target.imageSmoothingEnabled=false;
+ const alpha=target.globalAlpha;
  forVisibleWinterCrowns(camera.x,camera.y,W,H,(x,y,size,index)=>{
-  const distance=Math.hypot(player.x-x,player.y-y);
-  ctx.globalAlpha=alpha*(1-.32*clamp((size*.52-distance)/16,0,1));
-  ctx.drawImage(winterFirTile(index),Math.round(x-camera.x)-(size>>1),Math.round(y-camera.y)-(size>>1),size,size);
+  const dx=player.x-x,dy=player.y-y,reach=size*.52;
+  const opacity=dx*dx+dy*dy<reach*reach?alpha*(1-.32*clamp((reach-Math.hypot(dx,dy))/16,0,1)):alpha;
+  if(target.globalAlpha!==opacity)target.globalAlpha=opacity;
+  target.drawImage(winterFirTile(index),Math.round(x-camera.x)-(size>>1),Math.round(y-camera.y)-(size>>1),size,size);
  });
- ctx.restore();
+ target.restore();
 }
 function winterFirTile(index){
  if(winterFirTiles[index])return winterFirTiles[index];
@@ -29630,8 +29684,19 @@ function drawWinterBreakables(viewWidth=W,viewHeight=H){
  }
  ctx.restore();
 }
+const winterLightPaths=new Map();
 function clipWinterLight(x,y,r){
+ // Fixed lamps and fires share a stable clip until the occluder index changes.
+ // Don't cache animated heater radii.
+ const key=Number.isInteger(r)?x+','+y+','+r:null;
+ const cached=key&&winterLightPaths.get(key);
  ctx.beginPath();
+ if(cached){
+  ctx.moveTo(cached[0],cached[1]);
+  for(let i=2;i<cached.length;i+=2)ctx.lineTo(cached[i],cached[i+1]);
+  ctx.closePath();ctx.clip();return;
+ }
+ const points=key?[]:null;
  const angles=[];
  for(let i=0;i<96;i++)angles.push(i*Math.PI/48);
  for(const p of labShadowCorners){
@@ -29644,8 +29709,10 @@ function clipWinterLight(x,y,r){
  for(let i=0;i<angles.length;i++){
   const a=angles[i],u=Math.cos(a),v=Math.sin(a);
   const dist=castLaboratoryShadowRay(x,y,u,v,r);
+  if(points)points.push(u*dist,v*dist);
   if(!i)ctx.moveTo(u*dist,v*dist);else ctx.lineTo(u*dist,v*dist);
  }
+ if(points&&winterLightPaths.size<256)winterLightPaths.set(key,points);
  ctx.closePath();ctx.clip();
 }
 function drawWinterLights(){
@@ -29658,6 +29725,7 @@ function drawWinterLights(){
  for(const {x,y,w,h,north,porches} of whiteoutRooms){
   for(const side of [-1,1]){
    for(const {cx,cy,angle,width} of porches){
+    if(cx<camera.x-width-130||cx>camera.x+W+width+130||cy<camera.y-width-130||cy>camera.y+H+width+130)continue;
     const u=side*(width/2+17),cos=Math.cos(angle),sin=Math.sin(angle);
     // Keep the porch fixture's beam on the exterior side of the sill.
     ctx.save();ctx.translate(cx-camera.x,cy-camera.y);ctx.rotate(angle);
@@ -30652,11 +30720,13 @@ function paintLaboratoryChunk(chunk){
  chunk.image=tile;
  return tile;
 }
-function trimLaboratoryChunkCache(){
+function trimLaboratoryChunkCache(visible){
  const cached=labChunks.filter(chunk=>chunk.image);
- if(cached.length<=LAB_CHUNK_CACHE_LIMIT)return;
+ // Evict offscreen tiles first, never a tile needed again on the next stationary frame.
+ const limit=Math.max(LAB_CHUNK_CACHE_LIMIT,visible);
+ if(cached.length<=limit)return;
  cached.sort((a,b)=>a.lastUsed-b.lastUsed);
- for(let i=0;i<cached.length-LAB_CHUNK_CACHE_LIMIT;i++){
+ for(let i=0;i<cached.length-limit;i++){
   cached[i].image=null;
  }
 }
@@ -30709,6 +30779,7 @@ function paintContainmentDepot(c){
 }
 let lastLabChunkDrawWarning=-Infinity;
 function drawLaboratoryFloor(){
+ const clockAtStart=labChunkClock;
  ctx.fillStyle='#202b2a';ctx.fillRect(0,0,W,H);
  for(const t of labChunks){
   const p=worldToScreen(t.x,t.y);
@@ -30724,7 +30795,7 @@ function drawLaboratoryFloor(){
    if(performance.now()-lastLabChunkDrawWarning>5000){console.warn('Laboratory floor cache was discarded:',error);lastLabChunkDrawWarning=performance.now();}
   }
  }
- trimLaboratoryChunkCache();
+ trimLaboratoryChunkCache(labChunkClock-clockAtStart);
  if(activeFacilityMap==='whiteout'){drawWinterOil(false);drawWinterBreakables();drawWinterDetails();drawWinterLights();drawWhiteoutFires();drawWinterOil(true);}
  // Ground decal chunks are drawn by the existing drawWeaponDebris layer.
 }
@@ -30751,6 +30822,7 @@ function winterShadowSurfaces(){
  return surfaces;
 }
 function buildLaboratoryVisibilityIndex(){
+ winterLightPaths.clear();
  labShadowGrid.clear();labShadowCorners.length=0;labShadowWallCount=walls.length;
  labShadowX=labShadowY=NaN;labShadowStats.opaqueWalls=0;
  const cornerKeys=new Set();
@@ -30781,6 +30853,7 @@ function buildLaboratoryVisibilityIndex(){
  }
 }
 function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=false,point=null){
+ if(!Number.isFinite(ox+oy+ux+uy+reach)||Math.abs(ux)+Math.abs(uy)<1e-12)return 0;
  let surface=null;
  const serial=++labShadowRaySerial;labShadowStats.rays++;
  let cx=Math.floor(ox/LAB_SHADOW_CELL),cy=Math.floor(oy/LAB_SHADOW_CELL),distance=reach;
@@ -31809,7 +31882,7 @@ function loadTeamTerrain(){
  projectiles.length=thrownGrenades.length=grenadeFragments.length=soundEvents.length=enemyWeaponDrops.length=0;
  WORLD_W=7200;WORLD_H=4800;labElapsed=0;labProps=[];labChats.length=0;
  walls.length=MELEE_SANDBOX_COLLIDERS.length=0;
- winterRoofCache.clear();t.overview=null;
+ winterRoofCache.clear();t.overview=null;t.cover=null;
  activeFacilityMap=id;
  if(id==='whiteout')setupWhiteout(true);
  else if(id==='lab'||id==='depot')rebuildFacilityGeometry(true);
@@ -31830,6 +31903,7 @@ function handleTeamRoof(p){
  if(t.mapId!=='whiteout')return false;
  const r=whiteoutRooms.find(r=>p.x>=r.x&&p.y>=r.y&&p.x<r.x+r.w&&p.y<r.y+r.h);
  if(!r)return false;
+ t.coverKey=null;
  if(!t.openRoofs.delete(r.name))t.openRoofs.add(r.name);
  return true;
 }
@@ -31888,7 +31962,7 @@ battleBack.onclick=()=>{
   clearSimulationEnemies();placedTeamActors.clear();squadAllies.length=0;
   for(const [list,items] of teamSandbox.savedLists||[])list.splice(0,list.length,...items);
   activeFacilityMap=teamSandbox.previousMap;START_CELL_ARMOR.active=teamSandbox.previousArmor;
-  WORLD_W=7200;WORLD_H=4800;teamSandbox.overview=null;winterRoofCache.clear();labChunks=[];
+  WORLD_W=7200;WORLD_H=4800;teamSandbox.overview=null;teamSandbox.cover=null;winterRoofCache.clear();labChunks=[];
   sandboxWallGridCount=-1;labShadowWallCount=-1;
   teamSandbox.walls=null;simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
   teamSandbox.colliders=null;gameStarted=false;gamePaused=false;player.battleTeam=null;
@@ -31973,13 +32047,38 @@ function drawTeamCover(){
  const t=teamSandbox;
  if(!facilityMaps[t.mapId])return;
  const winter=t.mapId==='whiteout';
- if(winter)drawWinterCanopy();
  if(!t.editing&&player.battleTeam&&player.hp>0){
+  if(winter)drawWinterCanopy(ctx);
   updateLaboratoryVisibility(0);drawLaboratoryOcclusion();
   if(winter){const inside=winterInterior();drawWinterRoofs(inside);drawWhiteoutSnow(inside);}
   return;
  }
  if(!winter)return;
+ // Cache the overview in device pixels. Repaint at native resolution on pan/zoom.
+ if(t.zoom>=.45||!canvas.width||!canvas.height||canvas.width*canvas.height>5000000){paintTeamCover(ctx);return;}
+ const m=ctx.getTransform();
+ const key=[camera.x,camera.y,W,H,canvas.width,canvas.height,m.a,m.d,m.e,m.f,player.x,player.y].join('/');
+ if(t.coverKey!==key){
+  t.coverKey=key;t.coverReady=false;
+ }
+ if(!t.cover){
+  const layer=document.createElement('canvas');t.cover=layer;t.coverReady=false;
+  layer.addEventListener('contextrestored',()=>{if(t.cover===layer)t.coverReady=false;});
+ }
+ const layer=t.cover;
+ if(!t.coverReady){
+  if(layer.width!==canvas.width||layer.height!==canvas.height){layer.width=canvas.width;layer.height=canvas.height;}
+  const c=layer.getContext('2d');
+  if(!c||!layer.width||!layer.height){paintTeamCover(ctx);return;}
+  c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,layer.width,layer.height);
+  c.setTransform(m.a,m.b,m.c,m.d,m.e,m.f);c.imageSmoothingEnabled=ctx.imageSmoothingEnabled;
+  paintTeamCover(c);t.coverReady=true;
+ }
+ ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(layer,0,0);ctx.restore();
+}
+function paintTeamCover(ctx){
+ const t=teamSandbox;
+ drawWinterCanopy(ctx);
  ctx.save();
  for(const r of whiteoutRooms){
   const x=r.x-camera.x,y=r.y-camera.y;
