@@ -28365,6 +28365,7 @@ const LAB_SHADOW_CELL=256,LAB_SHADOW_REACH=1800;
 let labShadowGrid=new Map(),labShadowCorners=[],labShadowWallCount=-1;
 let labShadowX=NaN,labShadowY=NaN,labShadowRaySerial=0;
 const labShadowAngles=[];
+const winterVisibleFaces=new Map();
 const labShadowStats={updates:0,rays:0,wallTests:0,opaqueWalls:0};
 const labChats=[];
 const facilityTestWorld={walls:walls.slice(),colliders:MELEE_SANDBOX_COLLIDERS.slice(),dummies:meleeDummies.slice(),range:shootingRangeDummies.slice(),inspectorDisplay:systemInspector.style.display};
@@ -30876,7 +30877,7 @@ function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=
   if(tx<ty){entered=tx;tx+=dx;cx+=sx;}else{entered=ty;ty+=dy;cy+=sy;}
  }
  // Roof cutaways stop at the near face, even when the wall itself is drawn.
- if(point){point.roofX=ox+ux*distance;point.roofY=oy+uy*distance;}
+ if(point){point.roofX=ox+ux*distance;point.roofY=oy+uy*distance;point.surface=surface;}
  if(showSurface&&surface&&activeFacilityMap==='whiteout'){
   const p=surface.panel;
   const u=p?ux*p.ux+uy*p.uy:ux,v=p?uy*p.ux-ux*p.uy:uy;
@@ -30891,6 +30892,7 @@ function castLaboratoryShadowRay(ox,oy,ux,uy,reach=LAB_SHADOW_REACH,showSurface=
   const length=vertical?rect.h:rect.w;
   const speed=Math.abs(vertical?v:u);
   const endOn=entry<=start+.00001||entry>=start+length-.00001;
+  if(point)point.facePosition=clamp(entry-start,0,length);
   const cap=endOn&&speed>1e-9?distance+Math.min(rect.w,rect.h)/speed:reach;
   const visibleEnd=Math.min(endX,endY,cap,reach);
   return visibleEnd;
@@ -30922,10 +30924,72 @@ function updateLaboratoryVisibility(_dt){
   p.x=player.x+ux*distance;p.y=player.y+uy*distance;
  }
  labVisibility.length=count;
+ winterVisibleFaces.clear();
+ if(activeFacilityMap==='whiteout')collectWinterVisibleFaces();
+}
+// A ray exiting through the short end of a beam cuts off a triangle of its
+// texture. Preserve only the thickness under directly visible face intervals.
+// Gaps between intervals stay hidden, even on one long merged wall.
+function collectWinterVisibleFaces(){
+ const n=labVisibility.length;
+ for(let i=0;i<n;i++){
+  const a=labVisibility[i],b=labVisibility[(i+1)%n],wall=a.surface;
+  if(!wall||wall!==b.surface)continue;
+  const rect=wall.panel||wall,len=Math.max(rect.w,rect.h),depth=Math.min(rect.w,rect.h);
+  let lo=Math.min(a.facePosition,b.facePosition),hi=Math.max(a.facePosition,b.facePosition);
+  if(lo<.001)hi=Math.max(hi,depth);
+  if(hi>len-.001)lo=Math.min(lo,len-depth);
+  if(hi-lo<.0001)continue;
+  let spans=winterVisibleFaces.get(wall);
+  if(!spans)winterVisibleFaces.set(wall,spans=[]);
+  // Adjacent rays normally extend the same span. Merge in place, including
+  // the pair straddling angle zero, without allocating a new object per ray.
+  let merged=null;
+  for(let j=spans.length-1;j>=0;j--){
+   const s=spans[j];
+   if(s.hi+.01<lo||s.lo-.01>hi)continue;
+   lo=Math.min(lo,s.lo);hi=Math.max(hi,s.hi);
+   if(merged)spans.splice(j,1);else merged=s;
+  }
+  if(merged){merged.lo=lo;merged.hi=hi;}
+  else spans.push({lo,hi});
+ }
+}
+function clipWinterVisibleFaces(){
+ // Static beams meet edge-to-edge. Batch them in one path. Moving leaves
+ // may overlap a jamb, so clip those separately to avoid double inversion.
+ let batch=false;
+ for(const [wall,spans] of winterVisibleFaces){
+  if(wall.panel||wall.winterDoor)continue;
+  const x=wall.x-camera.x,y=wall.y-camera.y;
+  if(x>W||y>H||x+wall.w<0||y+wall.h<0)continue;
+  if(!batch){ctx.beginPath();ctx.rect(0,0,W,H);batch=true;}
+  for(const {lo,hi} of spans){
+   if(wall.h>wall.w)ctx.rect(x,y+lo,wall.w,hi-lo);
+   else ctx.rect(x+lo,y,hi-lo,wall.h);
+  }
+ }
+ if(batch)ctx.clip('evenodd');
+ for(const [wall,spans] of winterVisibleFaces){
+  if(!wall.winterDoor)continue;
+  const p=wall.panel;
+  ctx.beginPath();ctx.rect(0,0,W,H);
+  ctx.save();
+  if(p)ctx.transform(p.ux,p.uy,-p.uy,p.ux,p.cx-camera.x,p.cy-camera.y);
+  else ctx.translate(wall.x-camera.x,wall.y-camera.y);
+  for(const {lo,hi} of spans){
+   if(p)ctx.rect(lo,p.y,hi-lo,p.h);
+   else if(wall.h>wall.w)ctx.rect(0,lo,wall.w,hi-lo);
+   else ctx.rect(lo,0,hi-lo,wall.h);
+  }
+  ctx.restore();ctx.clip('evenodd');
+ }
 }
 function drawLaboratoryOcclusion(){
  if((!labActive&&!teamSandbox.active)||labVisibility.length<3)return;
- ctx.save();ctx.beginPath();ctx.rect(0,0,W,H);
+ ctx.save();
+ if(activeFacilityMap==='whiteout')clipWinterVisibleFaces();
+ ctx.beginPath();ctx.rect(0,0,W,H);
  for(let i=0;i<labVisibility.length;i++){const p=worldToScreen(labVisibility[i].x,labVisibility[i].y);if(i===0)ctx.moveTo(p.x,p.y);else ctx.lineTo(p.x,p.y);}
  ctx.closePath();ctx.fillStyle='#000';ctx.fill('evenodd');
  // Feather inward only. Hidden surfaces stay fully black.
@@ -31680,6 +31744,11 @@ document.getElementById('pauseOverlay').parentNode?.appendChild(battleBar);
 const battleBack=document.createElement('button');battleBack.textContent='배치 화면으로';battleBar.append(battleBack);
 const battleHint=document.createElement('span');battleHint.textContent='  WASD / 방향키: 카메라 이동 · Shift: 빠르게';battleBar.append(battleHint);
 const sandboxKeys=new Set();
+function clearTeamMovement(){
+  sandboxKeys.clear();
+  for(const code of ['KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight'])keys.delete(code);
+}
+window.addEventListener('blur',()=>{if(teamSandbox.active)clearTeamMovement();});
 const sandboxEditor=document.createElement('div');sandboxEditor.hidden=true;
 sandboxEditor.style.cssText='position:fixed;right:10px;top:10px;bottom:10px;width:290px;overflow:auto;z-index:155;background:#172124e8;color:#eee;padding:12px;box-sizing:border-box;font:13px monospace';
 document.getElementById('pauseOverlay').parentNode?.appendChild(sandboxEditor);
@@ -31706,7 +31775,7 @@ returnToPlacement.onclick=()=>{
   for(const [spec,actor] of placedTeamActors){spec.x=actor.x;spec.y=actor.y;}
   const controlled=teamPlayerPlacement();
   if(controlled&&player.hp>0){controlled.spec.x=player.x;controlled.spec.y=player.y;}
-  teamSandbox.editing=true;sandboxKeys.clear();
+  teamSandbox.editing=true;clearTeamMovement();
   if(teamSandbox.mapId==='whiteout'){
     teamSandbox.baseWalls=walls.slice(4).filter(w=>!w.teamCustom);
   }
@@ -31792,6 +31861,7 @@ battleBar.style.maxWidth='calc(100vw - 355px)';
 battleBar.style.fontSize='13px';
 canvas.addEventListener('pointerdown',event=>{
   if(!teamSandbox.active||(!teamSandbox.editing&&player.battleTeam&&player.hp>0))return;
+  if(sandboxEditor.contains?.(document.activeElement))document.activeElement?.blur?.();
   event.preventDefault();event.stopImmediatePropagation();const p=sandboxPointerWorld(event);
   if(event.button===1){handleTeamRoof(p);return;}
   if(!teamSandbox.editing||(event.button!==0&&event.button!==2))return;
@@ -31938,6 +32008,8 @@ function startTeamSandbox(){
 function activateTeamPlayer(){
   const placement=teamPlayerPlacement();
   teamSandbox.deadCamera=null;
+  const held=Array.from(sandboxKeys).filter(code=>/^(Key[WASD]|ShiftLeft|ShiftRight)$/.test(code));
+  clearTeamMovement();
   if(!placement){player.hp=0;player.x=-10000;player.y=-10000;player.battleTeam=null;return false;}
   const {team,spec}=placement,angle=team==='blue'?0:Math.PI;
   stopLocomotion(player);
@@ -31953,11 +32025,12 @@ function activateTeamPlayer(){
   combat.vest=SystemCombat.armor(ENEMY_BODY_ARMORS[spec.bodyArmor]||null);
   combat.helmet=SystemCombat.armor(ENEMY_HEAD_ARMORS[spec.headArmor]||null);
   applyLaboratoryLoadout(spec);
+  for(const code of held)keys.add(code);
   updatePlayerAimCamera(0);
   return true;
 }
 battleBack.onclick=()=>{
-  teamSandbox.active=false;teamSandbox.editing=false;teamResult.hidden=true;sandboxKeys.clear();battleBar.hidden=true;
+  teamSandbox.active=false;teamSandbox.editing=false;teamResult.hidden=true;clearTeamMovement();battleBar.hidden=true;
   teamSandbox.deadCamera=null;
   if(teamSandbox.colliders)MELEE_SANDBOX_COLLIDERS.splice(0,MELEE_SANDBOX_COLLIDERS.length,...teamSandbox.colliders);
   if(teamSandbox.walls)walls.splice(0,walls.length,...teamSandbox.walls);
@@ -31972,7 +32045,26 @@ battleBack.onclick=()=>{
 };
 for(const kind of ['keydown','keyup'])window.addEventListener(kind,event=>{
   if(!teamSandbox.active)return;
-  if(sandboxEditor.contains?.(event.target)||/INPUT|SELECT|TEXTAREA/.test(event.target?.tagName||''))return;
+  const code=event.code;
+  const moving=/^(Key[WASD]|ShiftLeft|ShiftRight)$/.test(code);
+  if(kind==='keyup'){
+    sandboxKeys.delete(code);
+    if(moving)keys.delete(code);
+  }
+  const target=event.target;
+  if(target?.isContentEditable||/^(INPUT|SELECT|TEXTAREA)$/.test(target?.tagName||''))return;
+  // The placement buttons retain focus after a pointer click. Only text fields
+  // own movement keys. Never let a preview actor receive gameplay movement.
+  if(moving){
+    event.preventDefault();event.stopImmediatePropagation();
+    if(kind==='keydown'&&!gamePaused){
+      const live=!teamSandbox.editing&&player.battleTeam&&player.hp>0;
+      if(!live)sandboxKeys.add(code);
+      else if(!inventory.open&&!simulationControl.open)keys.add(code);
+    }
+    return;
+  }
+  if(sandboxEditor.contains?.(target)&&!sandboxEditor.hidden)return;
   if(player.battleTeam&&!teamSandbox.editing&&player.hp>0){
     if(event.code==='Escape'&&kind==='keydown'){
       event.preventDefault();event.stopImmediatePropagation();battleBack.onclick();
@@ -31994,7 +32086,7 @@ update=function(dt){
     beforeSandboxUpdate(dt);
     if(player.hp<=0){
       const spectator=teamSandbox.deadCamera||{x:camera.x,y:camera.y};
-      const step=(sandboxKeys.has('ShiftLeft')?1000:400)*dt/(teamSandbox.zoom||1);
+      const step=((sandboxKeys.has('ShiftLeft')||sandboxKeys.has('ShiftRight'))?1000:400)*dt/(teamSandbox.zoom||1);
       spectator.x+=((sandboxKeys.has('KeyD')||sandboxKeys.has('ArrowRight')?1:0)-
         (sandboxKeys.has('KeyA')||sandboxKeys.has('ArrowLeft')?1:0))*step;
       spectator.y+=((sandboxKeys.has('KeyS')||sandboxKeys.has('ArrowDown')?1:0)-
@@ -32006,7 +32098,7 @@ update=function(dt){
     checkTeamBattleResult();
     return;
   }
-  const speed=(sandboxKeys.has('ShiftLeft')?1000:400)*dt/(teamSandbox.zoom||1);
+  const speed=((sandboxKeys.has('ShiftLeft')||sandboxKeys.has('ShiftRight'))?1000:400)*dt/(teamSandbox.zoom||1);
   camera.x+=((sandboxKeys.has('KeyD')||sandboxKeys.has('ArrowRight')?1:0)-(sandboxKeys.has('KeyA')||sandboxKeys.has('ArrowLeft')?1:0))*speed;
   camera.y+=((sandboxKeys.has('KeyS')||sandboxKeys.has('ArrowDown')?1:0)-(sandboxKeys.has('KeyW')||sandboxKeys.has('ArrowUp')?1:0))*speed;
   clampTeamCamera();
@@ -32153,7 +32245,7 @@ teamRestart.onclick=()=>{
   simulationTeamAction('rosterClear');clearSimulationEnemies();
   projectiles.length=0;thrownGrenades.length=0;grenadeFragments.length=0;soundEvents.length=0;
   if(initial)for(const side of ['blue','red'])teamBattleRoster[side].push(...initial[side].map(s=>({...s})));
-  teamSandbox.editing=true;
+  teamSandbox.editing=true;clearTeamMovement();
   loadTeamTerrain();syncPlacedTeamActors();teamSandbox.result=null;teamResult.hidden=true;
   teamSandbox.deadCamera=null;
   playerDeath.active=false;playerDeath.elapsed=0;
