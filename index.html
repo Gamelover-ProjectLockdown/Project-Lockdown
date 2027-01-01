@@ -25421,7 +25421,7 @@ function simulationNavBlocked(cx,cy){
   if(simulationNavBlockedCache.has(key))return simulationNavBlockedCache.get(key);
   const x=(cx+.5)*SIM_NAV_CELL,y=(cy+.5)*SIM_NAV_CELL;
   const blocked=x<SIM_NAV_RADIUS||y<SIM_NAV_RADIUS||x>WORLD_W-SIM_NAV_RADIUS||y>WORLD_H-SIM_NAV_RADIUS||
-    walls.some(wall=>circleRectOverlap(x,y,SIM_NAV_RADIUS,wall));
+    walls.some(wall=>!wall.winterDoor&&circleRectOverlap(x,y,SIM_NAV_RADIUS,wall));
   simulationNavBlockedCache.set(key,blocked);
   return blocked;
 }
@@ -25429,7 +25429,7 @@ function nearestSimulationNavCell(x,y){
   const baseX=clamp(Math.floor(x/SIM_NAV_CELL),0,Math.ceil(WORLD_W/SIM_NAV_CELL)-1);
   const baseY=clamp(Math.floor(y/SIM_NAV_CELL),0,Math.ceil(WORLD_H/SIM_NAV_CELL)-1);
   if(!simulationNavBlocked(baseX,baseY)&&
-    !simulationMovementLineBlocked(x,y,(baseX+.5)*SIM_NAV_CELL,(baseY+.5)*SIM_NAV_CELL,9))
+    !simulationRouteBlocked(x,y,(baseX+.5)*SIM_NAV_CELL,(baseY+.5)*SIM_NAV_CELL,9))
     return{x:baseX,y:baseY};
   let fallback=null,fallbackDistance=Infinity;
   for(let radius=1;radius<=4;radius++){
@@ -25442,7 +25442,7 @@ function nearestSimulationNavCell(x,y){
       const distance=Math.hypot(centerX-x,centerY-y);
       if(distance<fallbackDistance){fallback={x:cx,y:cy};fallbackDistance=distance;}
       // A nearby cell on the other side of a wall is not a usable route origin.
-      if(distance<reachableDistance&&!simulationMovementLineBlocked(x,y,centerX,centerY,9)){
+      if(distance<reachableDistance&&!simulationRouteBlocked(x,y,centerX,centerY,9)){
         reachable={x:cx,y:cy};reachableDistance=distance;
       }
     }
@@ -25498,7 +25498,7 @@ function findSimulationPath(startX,startY,goalX,goalY){
       const edgeKey=current.key<nkey?current.key+'>'+nkey:nkey+'>'+current.key;
       let edgeBlocked=simulationNavEdgeCache.get(edgeKey);
       if(edgeBlocked===undefined){
-        edgeBlocked=simulationMovementLineBlocked((current.x+.5)*SIM_NAV_CELL,(current.y+.5)*SIM_NAV_CELL,(nx+.5)*SIM_NAV_CELL,(ny+.5)*SIM_NAV_CELL);
+        edgeBlocked=simulationRouteBlocked((current.x+.5)*SIM_NAV_CELL,(current.y+.5)*SIM_NAV_CELL,(nx+.5)*SIM_NAV_CELL,(ny+.5)*SIM_NAV_CELL);
         simulationNavEdgeCache.set(edgeKey,edgeBlocked);
       }
       if(edgeBlocked)continue;
@@ -25515,16 +25515,21 @@ function findSimulationPath(startX,startY,goalX,goalY){
     path.push({x:(node.x+.5)*SIM_NAV_CELL,y:(node.y+.5)*SIM_NAV_CELL});
   }
   path.reverse();
-  if(!simulationMovementLineBlocked(path.at(-1)?.x??startX,path.at(-1)?.y??startY,goalX,goalY)){
+  if(!simulationRouteBlocked(path.at(-1)?.x??startX,path.at(-1)?.y??startY,goalX,goalY)){
     path.push({x:goalX,y:goalY});
   }
   return path;
 }
-function simulationMovementLineBlocked(x1,y1,x2,y2,radius=SIM_NAV_RADIUS){
+// Routes may cross an operable doorway. Physical collisions and sight still use the leaf.
+function simulationRouteBlocked(x1,y1,x2,y2,radius=SIM_NAV_RADIUS){
+  return simulationMovementLineBlocked(x1,y1,x2,y2,radius,true);
+}
+function simulationMovementLineBlocked(x1,y1,x2,y2,radius=SIM_NAV_RADIUS,route=false){
   const dx=x2-x1,dy=y2-y1,distance=Math.hypot(dx,dy);
   if(distance<.001)return false;
   const ux=dx/distance,uy=dy/distance;
   for(const wall of MELEE_SANDBOX_COLLIDERS){
+    if(route&&wall.winterDoor)continue;
     const expanded={x:wall.x-radius,y:wall.y-radius,w:wall.w+radius*2,h:wall.h+radius*2};
     if(rayRectDistance(x1,y1,ux,uy,expanded,distance)<distance-.01)return true;
   }
@@ -25535,7 +25540,7 @@ function simulationNavigationDirection(enemy,goalX,goalY,dt){
   const directDX=goalX-enemy.x,directDY=goalY-enemy.y;
   const directDistance=Math.hypot(directDX,directDY);
   enemy.pathTimer=Math.max(0,(enemy.pathTimer||0)-dt);
-  if(!simulationMovementLineBlocked(enemy.x,enemy.y,goalX,goalY)){
+  if(!simulationRouteBlocked(enemy.x,enemy.y,goalX,goalY)){
     enemy.navPath=[];enemy.navIndex=0;
     return directDistance>.001?{x:directDX/directDistance,y:directDY/directDistance,waiting:false}:{x:0,y:0,waiting:false};
   }
@@ -25552,7 +25557,7 @@ function simulationNavigationDirection(enemy,goalX,goalY,dt){
     const point=enemy.navPath[enemy.navIndex];
     if(Math.hypot(point.x-enemy.x,point.y-enemy.y)>18)break;
     const next=enemy.navPath[enemy.navIndex+1];
-    if(next&&simulationMovementLineBlocked(enemy.x,enemy.y,next.x,next.y))break;
+    if(next&&simulationRouteBlocked(enemy.x,enemy.y,next.x,next.y))break;
     enemy.navIndex++;
   }
   const point=enemy.navPath[enemy.navIndex];
@@ -25575,6 +25580,9 @@ function simulationNavigationDirection(enemy,goalX,goalY,dt){
 function moveSimulationEnemyWithRecovery(enemy,dx,dy,dt){
   enemy.locomotionStepped=true;
   const hasIntent=Math.hypot(dx,dy)>=.04;
+  if(hasIntent&&inWinterWorld()&&waitForWinterDoor(enemy,dx,dy)){
+    stopLocomotion(enemy);enemy.navStuckTime=0;return 0;
+  }
   const velocity=smoothLocomotion(enemy,hasIntent?dx/Math.max(dt,.0001):0,
     hasIntent?dy/Math.max(dt,.0001):0,dt);
   dx=velocity.x*dt;dy=velocity.y*dt;
@@ -28656,10 +28664,44 @@ function damageWinterWood(p,amount){
  simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
  playWinterSound(p.kind==='glass'?'glass':'break',.38);
 }
-function changeWinterDoor(d){
+function waitForWinterDoor(actor,dx,dy){
+ const length=Math.hypot(dx,dy),ux=dx/length,uy=dy/length;
+ for(const d of winterDoors){
+  if(d.broken||d.open&&d.progress===1)continue;
+  const horizontal=d.w>d.h;
+  const offset=horizontal?d.y+d.h/2-actor.y:d.x+d.w/2-actor.x;
+  const speed=horizontal?uy:ux;
+  if(Math.abs(offset)>56||offset*speed<=0)continue;
+  const travel=offset/speed;
+  if(travel>64)continue;
+  const across=horizontal?actor.x+ux*travel-d.x:actor.y+uy*travel-d.y;
+  if(across<0||across>Math.max(d.w,d.h))continue;
+  if(!d.open){
+   if(simulationRouteBlocked(actor.x,actor.y,actor.x+ux*travel,actor.y+uy*travel,2))continue;
+   changeWinterDoor(d,actor);
+  }
+  if(Math.abs(offset)<24+length)return true;
+ }
+ return false;
+}
+function winterPassageBusy(d){
+ const near=a=>{
+  if(a.hp<=0||a.airborne)return false;
+  if(winterDoorDistance(d,a.x,a.y)<48)return true;
+  if(d.metal)return false;
+  // Account for the whole closing arc, including someone beside the open leaf.
+  const p=winterPanel(d,0),x=a.x-p.cx,y=a.y-p.cy;
+  return x*p.ux+y*p.uy>=-14&&(y*p.ux-x*p.uy)*d.sign>=-14&&
+    x*x+y*y<(p.w+15)**2;
+ };
+ return near(player)||simulationEnemies.some(near)||squadAllies.some(near);
+}
+function changeWinterDoor(d,actor=player){
  if(!d||d.broken)return false;
- if(!d.progress)d.sign=(d.w>d.h?(player.y>d.y+d.h/2?-1:1):(player.x>d.x+d.w/2?1:-1))*(d.endHinge?-1:1);
+ if(!d.progress)d.sign=(d.w>d.h?(actor.y>d.y+d.h/2?-1:1):(actor.x>d.x+d.w/2?1:-1))*(d.endHinge?-1:1);
  d.open=!d.open;
+ d.aiClosing=false;
+ d.autoClose=(d.open&&actor!==player) ? .65 : 0;
  playWinterSound(d.metal?'metal':'wood',.24);
  return true;
 }
@@ -28681,7 +28723,7 @@ function replaceWinterParts(d,parts){
  }
  for(const p of parts)p.winterDoor=d;
  d.parts=parts;sandboxWallGridCount=-1;labShadowWallCount=-1;
- simulationNavBlockedCache.clear();simulationNavEdgeCache.clear();
+ // Route queries ignore movable leaves, so the static path cache remains valid.
 }
 // Resolve a small swing step without forcing the player through the jamb or furniture.
 function clearWinterSwing(d,parts){
@@ -28707,7 +28749,15 @@ function clearWinterSwing(d,parts){
 }
 function updateWinterDoors(dt){
  for(const d of winterDoors){
-  if(d.broken||d.progress===Number(d.open))continue;
+  if(d.broken)continue;
+  if(d.open&&d.autoClose>0&&d.progress===1){
+   if(winterPassageBusy(d))d.autoClose=.65;
+   else if((d.autoClose-=dt)<=0){changeWinterDoor(d);d.aiClosing=true;}
+  }else if(d.aiClosing){
+   if(!d.progress)d.aiClosing=false;
+   else if(winterPassageBusy(d)){d.open=true;d.aiClosing=false;d.autoClose=.65;}
+  }
+  if(d.progress===Number(d.open))continue;
   const steps=Math.max(1,Math.ceil(dt*120));
   let nextParts=null;
   for(let i=0;i<steps;i++){
@@ -31724,14 +31774,7 @@ function loadTeamTerrain(){
  walls.length=MELEE_SANDBOX_COLLIDERS.length=0;
  winterRoofCache.clear();t.overview=null;
  activeFacilityMap=id;
- if(id==='whiteout'){
-  setupWhiteout(true);
-  // Teams need connected routes before the first navigation query.
-  for(const d of winterDoors){
-   d.open=true;d.progress=1;
-   replaceWinterParts(d,winterDoorParts(d,1));
-  }
- }
+ if(id==='whiteout')setupWhiteout(true);
  else if(id==='lab'||id==='depot')rebuildFacilityGeometry(true);
  else if(id==='test')walls.push(...new Set([...t.walls,...t.colliders]));
  TEAM_FIELD_W=id==='field'?WORLD_W/Math.SQRT2:WORLD_W;
