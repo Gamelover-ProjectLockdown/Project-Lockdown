@@ -4656,7 +4656,7 @@ function pistolPoseAt(progress){
     pose.gunY-=s*kick;
     pose.armAlignment=align;
   }
-  if(sidearm&&(def.id!=='sawedOff'||dual)&&!handling&&!guardWeaponContextActor&&!pistolMelee.attack){
+  if(sidearm&&(def.id!=='sawedOff'||dual)&&!handling&&!guardWeaponContextActor){
     if(def.singleAction&&!weaponSwitch.active){
       const pulse=Math.sin(Math.PI*smoothStep01(clamp((pistol.singleActionElapsed||0)/def.fireDelay,0,1)));
       pose.gunX-=1.6*pulse;
@@ -4670,7 +4670,7 @@ function pistolPoseAt(progress){
       pose.gunY-=dy*(1-17.45/d);
     }
   }
-  if(rifleGrip&&!handling&&!weaponSwitch.active&&!rifleMelee.attack){
+  if(rifleGrip&&!handling&&!weaponSwitch.active){
     const shoulder=playerShoulders().support;
     const sx=shoulder.x,sy=shoulder.y+(Math.sign(shoulder.y)||1)*2.15;
     const gripX=(def.receiverId||def.id)==='battleRifle'?17.3:def.supportGrip.x;
@@ -4763,7 +4763,7 @@ function gunPoint(pose,x,y){
 }
 function snapshotCurrentGunMeleePose(){
   const rig=buildPistolRig();
-  return{gunX:rig.pose.gunX,gunY:rig.pose.gunY,turn:rig.pose.turn,
+  return{gunX:rig.pose.gunX,gunY:rig.pose.gunY,turn:rig.pose.turn,bodyTurn:rig.rifleBodyTurn,
     primaryHand:{...rig.primaryHand},supportHand:{...rig.supportHand}};
 }
 
@@ -13292,7 +13292,14 @@ function gunMeleeCompactBlend(){
   const p=pistolMelee.attack?pistolMeleeProgress():smgMelee.attack?smgMeleeProgress():
     rifleMelee.attack?rifleMeleeProgress():shotgunMelee.attack?shotgunMeleeProgress():-1;
   if(p<0)return 0;
-  return smoothStep01(clamp(p/.18,0,1))*(1-smoothStep01(clamp((p-.82)/.18,0,1)));
+  const strike=rifleMelee.attack==='stockStrike';
+  const linked=strike&&rifleMelee.linkedPose&&!rifleMelee.wallReturn;
+  const start=linked?1:smoothStep01(clamp(p/.18,0,1));
+  let end=strike?.94:1;
+  if(strike&&rifleMelee.hitDone&&rifleMelee.hitAtElapsed>=0){
+    end=Math.min(1,(rifleMelee.hitAtElapsed+.28)/rifleMelee.duration);
+  }
+  return start*smoothStep01(clamp((end-p)/.22,0,1));
 }
 
 function drawTeamArmband(shoulderX,shoulderY,elbowX,elbowY){
@@ -14170,109 +14177,6 @@ function drawRevolverMeleeSideProfile(){
 
 const RIFLE_MELEE_SIDE_SCALE=.92;
 
-// 전투소총 2타 전용 옆면. 총구가 왼쪽으로 빠지는 동안 뒤쪽 개머리판의
-// 넓은 옆면이 선명하게 보이고, 그 끝이 실제 타격점과 맞도록 그린다.
-function drawRifleMeleeSideProfile(){
-  if(drawWeaponSideArtV2())return;
-  ctx.save();
-  ctx.scale(RIFLE_MELEE_SIDE_SCALE,RIFLE_MELEE_SIDE_SCALE);
-
-  if(currentWeaponDef().id==='pumpShotgun'){
-    // 펌프액션 2타용 옆면: 긴 총열, 하부 튜브와 슬림한 전방 펌프를 분리한다.
-    ctx.fillStyle='#5b3928';
-    ctx.beginPath();ctx.moveTo(-16,-4);ctx.lineTo(-5,-3.4);ctx.lineTo(-1,-1.8);
-    ctx.lineTo(-1,3);ctx.lineTo(-7,4);ctx.lineTo(-16,3);ctx.closePath();ctx.fill();
-    ctx.fillStyle='#24292b';ctx.fillRect(-3,-4,14,8);
-    ctx.fillStyle='#5b6264';ctx.fillRect(-1,-3,10,1.2);
-    ctx.fillStyle='#2a3032';ctx.fillRect(10,-2,27,3.1);
-    ctx.fillStyle='#687073';ctx.fillRect(11,-1.3,24,.8);
-    ctx.fillStyle='#202527';ctx.fillRect(10,1.5,24,1.8);
-    ctx.fillStyle='#66412d';ctx.fillRect(17,-2.5,10,5);
-    ctx.fillStyle='#946041';ctx.fillRect(18,-1.8,8,1);
-    ctx.fillStyle='#15191a';ctx.fillRect(36,-2.3,3,4.5);
-    ctx.restore();
-    return;
-  }
-
-  if(currentWeaponDef().id==='lmg'){
-    ctx.fillStyle='#1b2022';ctx.fillRect(-17,-3.2,10,6.4);
-    ctx.fillStyle='#5a6365';ctx.fillRect(-18,-4.2,2.5,8.4);
-    ctx.fillStyle='#141819';ctx.fillRect(-8,-1.7,5,3.4);
-    ctx.fillStyle='#2d3335';ctx.fillRect(-3,-4.6,18,9.2);
-    ctx.fillStyle='#687174';ctx.fillRect(-1,-3.5,14,1.2);
-    ctx.fillStyle='#171c1e';ctx.fillRect(0,3,14,9);
-    ctx.fillStyle='#4f585a';ctx.fillRect(1,4.2,12,1.2);
-    ctx.fillStyle='#333a3c';ctx.fillRect(14,-4,18,8);
-    ctx.fillStyle='#626b6d';ctx.fillRect(15,-3,15,1);
-    ctx.fillStyle='#171b1d';ctx.fillRect(31,-2,7,4);
-    ctx.fillStyle='#0e1213';ctx.fillRect(37,-2.5,3.5,5);
-    ctx.restore();
-    return;
-  }
-
-  if((currentWeaponDef().receiverId||currentWeaponDef().id)==='assaultRifle'){
-    // 같은 동작을 쓰되 HK416의 짧은 총열·조절식 개머리판 비율로 별도 옆면을 그린다.
-    ctx.fillStyle='#202527';ctx.fillRect(-14,-2.6,8,5.2);
-    ctx.fillStyle='#555d60';ctx.fillRect(-15,-3.4,2,6.8);
-    ctx.fillStyle='#171b1d';ctx.fillRect(-7,-1.4,5,2.8);
-    ctx.fillStyle='#303638';ctx.fillRect(-3,-4,15,8);
-    ctx.fillStyle='#697174';ctx.fillRect(-1,-3,11,1.2);
-    ctx.fillStyle='#15191b';ctx.fillRect(7,-2,5,4);
-    ctx.strokeStyle='#737b7d';ctx.strokeRect(0,3,6,3.8);
-    ctx.fillStyle='#252b2d';
-    ctx.beginPath();ctx.moveTo(-1,3);ctx.lineTo(5,3);ctx.lineTo(3,9);ctx.lineTo(-2,8.5);ctx.closePath();ctx.fill();
-    if(pistol.magazine){
-      ctx.fillStyle='#1a1f21';
-      ctx.beginPath();ctx.moveTo(5,3);ctx.lineTo(12,3);ctx.lineTo(13,10);ctx.lineTo(7,10);ctx.closePath();ctx.fill();
-      ctx.fillStyle='#4d5558';ctx.fillRect(7,4,1,5);ctx.fillRect(10,4,1,5);
-    }
-    ctx.fillStyle='#252b2d';ctx.fillRect(11,-3.2,13,6.4);
-    ctx.fillStyle='#586164';ctx.fillRect(12,-2.3,11,1.1);
-    ctx.fillStyle='#15191b';ctx.fillRect(23,-1.8,9,3.6);
-    ctx.fillStyle='#697174';ctx.fillRect(24,-.8,8,.9);
-    ctx.fillStyle='#111516';ctx.fillRect(31,-2.2,4,4.4);
-    ctx.fillStyle='#92999a';ctx.fillRect(19,-5,1.4,2);
-    ctx.restore();
-    return;
-  }
-
-  // 목재 개머리판과 견착판
-  ctx.fillStyle='#5a3827';
-  ctx.beginPath();
-  ctx.moveTo(-16,-4);ctx.lineTo(-5,-3.5);ctx.lineTo(-1,-1.8);
-  ctx.lineTo(-1,3);ctx.lineTo(-7,4);ctx.lineTo(-16,3);
-  ctx.closePath();ctx.fill();
-  ctx.fillStyle='#8a5739';ctx.fillRect(-14,-2.8,9,1.3);
-  ctx.fillStyle='#24292b';ctx.fillRect(-17,-4,2,7);
-  ctx.fillStyle='#697073';ctx.fillRect(-17,-3,1,5);
-
-  // 리시버, 방아쇠울과 권총손잡이
-  ctx.fillStyle='#272d2f';ctx.fillRect(-3,-4,15,8);
-  ctx.fillStyle='#5b6264';ctx.fillRect(-1,-3,11,1.3);
-  ctx.fillStyle='#171b1d';ctx.fillRect(7,-2,5,4);
-  ctx.strokeStyle='#72797b';ctx.strokeRect(0,3,6,4);
-  ctx.fillStyle='#593a28';
-  ctx.beginPath();ctx.moveTo(-1,3);ctx.lineTo(5,3);ctx.lineTo(3,10);ctx.lineTo(-2,9);ctx.closePath();ctx.fill();
-
-  // 곧은 10발들이 7.62mm 탄창
-  if(pistol.magazine){
-    ctx.fillStyle='#1a1f21';
-    ctx.beginPath();ctx.moveTo(5,3);ctx.lineTo(13,3);ctx.lineTo(12,10);ctx.lineTo(5,10);ctx.closePath();ctx.fill();
-    ctx.fillStyle='#596164';ctx.fillRect(6,4,1.2,5);
-    ctx.fillStyle='#363c3e';ctx.fillRect(9,4,1,5);ctx.fillRect(11,4,1,5);
-    ctx.fillStyle='#0e1112';ctx.fillRect(5,9,7,1);
-  }
-
-  // 목재 핸드가드와 긴 총열
-  ctx.fillStyle='#593925';ctx.fillRect(11,-3,14,6);
-  ctx.fillStyle='#8b5b3b';ctx.fillRect(12,-2.2,12,1.2);
-  ctx.fillStyle='#313739';ctx.fillRect(24,-1.7,13,3.4);
-  ctx.fillStyle='#687174';ctx.fillRect(25,-1,10,1);
-  ctx.fillStyle='#171b1d';ctx.fillRect(36,-2.2,3,4.4);
-  ctx.fillStyle='#9aa09f';ctx.fillRect(19,-5,1.5,2);
-  ctx.restore();
-}
-
 function buildActorMagazinePickupPose(actor,pickup){
   if(!actor||!pickup?.active||!pickup.magazine)return null;
   const progress=clamp(
@@ -14355,37 +14259,37 @@ function buildWeaponPickupPose(){
 function buildPistolRig(){
   const def=currentWeaponDef();
   const progress=pistol.reloading?currentReloadProgress(def):0;
-  const pistolAttackActive=['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(def.id)&&!!pistolMelee.attack;
-  let pose;
-  if(pistolAttackActive){
-    // 질주 잔상 자세를 근접공격 목표 자세로 쓰지 않는다. 직전 모습은 아래 진입 보간이 담당한다.
-    const savedSprintBlend=player.sprintBlend;
-    player.sprintBlend=0;
-    pose=pistolPoseAt(progress);
-    player.sprintBlend=savedSprintBlend;
-  }else{
-    pose=pistolPoseAt(progress);
-  }
+  const pose=pistolPoseAt(progress);
   if(shoulderCharge.active&&!guardWeaponContextActor){
     const dashDuration=shoulderCharge.bladeRush?.65:.42;
     const tuck=Math.sin(Math.PI*clamp(shoulderCharge.elapsed/dashDuration,0,1));
     // Keep both grip targets attached to the body during the launch. A deep
     // backward tuck pushed the carried gun and wrists behind the head.
-    pose={...pose,gunX:pose.gunX+.8*tuck,gunY:pose.gunY+.6*tuck,turn:pose.turn-.08*tuck};
+    pose.gunX+=.8*tuck;pose.gunY+=.6*tuck;pose.turn-=.08*tuck;
   }
   const weaponPickupPose=buildWeaponPickupPose();
   const meleeAttack=['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'].includes(def.id)?pistolMelee.attack:null;
   const meleeProgress=meleeAttack?pistolMeleeProgress():0;
   const smgAttack=def.id==='smg'?smgMelee.attack:null;
   const smgProgress=smgAttack?smgMeleeProgress():0;
-const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','assaultRifle','semi556Rifle','lmg','pumpShotgun','shotgun','grenadeLauncher'].includes(def.id)?rifleMelee.attack:null;
+  const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','assaultRifle','semi556Rifle','lmg','pumpShotgun','shotgun','grenadeLauncher'].includes(def.id)?rifleMelee.attack:null;
   const rifleProgress=rifleAttack?rifleMeleeProgress():0;
   const shotgunAttack=null;
   const shotgunProgress=shotgunAttack?shotgunMeleeProgress():0;
   let meleePulse=0;
   let meleeSideView=0;
-  let rifleMeleeSideView=0;
+
   let rifleBodyTurn=0;
+  // Keyframes are in torso space. Fade the carry transform out before contact,
+  // including the folded pose at walls, then restore the live pose on recovery.
+  const gunMeleeActive=!!(meleeAttack||smgAttack||rifleAttack||shotgunAttack);
+  const motion=gunMeleeActive?gunMeleeCompactBlend():0;
+  if(motion>0){
+    pose.turn=normAngle(pose.turn)*(1-motion);
+    pose.longGunSprint*=1-motion;
+    pose.gunX+=(def.gunX-pose.gunX)*motion;
+    pose.gunY+=((meleeAttack?0:4)-pose.gunY)*motion;
+  }
 
   if(meleeAttack==='palm'){
     meleePulse=pistolPalmPulse01(meleeProgress);
@@ -14395,19 +14299,19 @@ const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShot
     pose.turn+=.48*meleePulse;
   }else if(meleeAttack==='magazine'){
     const strike=pistolMagazineStrikePose(meleeProgress);
-    const base={x:pose.gunX,y:pose.gunY,turn:pose.turn};
+
     // 손잡이 바닥이 앞을 향한 파지로 부드럽게 넘어간 뒤 정면으로만 왕복한다.
     // 실제 타격 구간에서는 각도를 고정해 권총을 휘돌리는 인상이 생기지 않는다.
-    const tucked={x:4.4,y:3.5,turn:base.turn-Math.PI/2};
+    const tucked={x:4.4,y:3.5};
     // 오른손의 실제 손 위치가 어깨에서 팔 길이 한계까지 도달하도록 전진시킨다.
-    const impact={x:11.4,y:0,turn:tucked.turn};
-    pose.gunX=tucked.x+(impact.x-tucked.x)*strike.amount;
-    pose.gunY=tucked.y+(impact.y-tucked.y)*strike.amount;
+    const impact={x:11.4,y:0};
+    pose.gunX+=(tucked.x+(impact.x-tucked.x)*strike.amount-pose.gunX)*motion;
+    pose.gunY+=(tucked.y+(impact.y-tucked.y)*strike.amount-pose.gunY)*motion;
     meleeSideView=meleeProgress<.24
       ?smoothStep01(meleeProgress/.24)
       :meleeProgress>.72?1-smoothStep01((meleeProgress-.72)/.28):1;
     // 옆면 그림이 섞이는 비율과 파지 전환을 묶어 시작·종료 프레임의 튐을 없앤다.
-    pose.turn=base.turn+normAngle(tucked.turn-base.turn)*meleeSideView;
+    pose.turn-=Math.PI/2*meleeSideView;
   }
   if(smgAttack==='muzzle'){
     // 양손 파지를 유지한 채 총 전체를 짧고 빠르게 전진시켜 총구로 찌른다.
@@ -14428,12 +14332,6 @@ const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShot
     pose.gunX+=sweep.forward*reach;
     pose.gunY+=sweep.side*reach;
     rifleBodyTurn=sweep.bodyTurn;
-    rifleMeleeSideView=def.id==='shotgun'?0:rifleMelee.flowingFromMuzzle
-      ?(rifleProgress<.09?smoothStep01(rifleProgress/.09):
-        (rifleProgress>.84?1-smoothStep01((rifleProgress-.84)/.16):1))
-      :rifleProgress<.16
-      ?smoothStep01(rifleProgress/.16)
-      :rifleProgress>.84?1-smoothStep01((rifleProgress-.84)/.16):1;
   }else if(rifleAttack==='stockStrike'){
     const strike=rifleStockStrikePose(rifleProgress);
     pose.turn+=strike.turn;
@@ -14441,10 +14339,6 @@ const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShot
     pose.gunX+=strike.forward*reach;
     pose.gunY+=strike.side*reach;
     rifleBodyTurn=strike.bodyTurn||0;
-    // 2타 끝자세에서 바로 들어온 경우 옆면이 갑자기 사라지지 않게 파지 전환과 함께 걷어낸다.
-    if(rifleMelee.chainedEntry&&rifleProgress<.22){
-      rifleMeleeSideView=1-smoothStep01(rifleProgress/.22);
-    }
   }
   if(shotgunAttack){
     const swing=shotgunSwingPose(shotgunProgress);
@@ -14452,28 +14346,26 @@ const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShot
     pose.gunX+=swing.forward;
     pose.gunY+=swing.side;
   }
-  // The full double barrel uses the pump's stock swing with its own top-down
-  // sprite; a generic rifle side profile would make its barrels change shape.
-  if(def.id==='shotgun')rifleMeleeSideView=0;
   const reloadExitActive=!weaponSwitch.active&&!pistol.reloading&&!meleeAttack&&!!pistol.reloadExitPose;
   const hydrogenExitElapsed=pistol.reloadExitElapsed;
-  const gunMeleeActive=!!(meleeAttack||smgAttack||rifleAttack||shotgunAttack);
   const actionEntryPose=pistol.reloading
     ?pistol.reloadEntryPose
     :(gunMeleeActive?pistol.meleeEntryPose:(reloadExitActive?pistol.reloadExitPose:null));
+  const linkedEntry=rifleAttack==='stockStrike'&&rifleMelee.linkedPose&&!rifleMelee.wallReturn&&actionEntryPose;
   let actionEntryBlend=1;
-  if(actionEntryPose){
+  if(actionEntryPose&&!linkedEntry){
     const entryElapsed=pistol.reloading
       ?pistol.reloadElapsed:(gunMeleeActive?
         (meleeAttack?pistolMelee.elapsed:smgAttack?smgMelee.elapsed:rifleAttack?rifleMelee.elapsed:shotgunMelee.elapsed):pistol.reloadExitElapsed);
-    const entryDuration=pistol.reloading?.14:(gunMeleeActive?.095:(def.plasma?.42:.18));
+    const entryDuration=pistol.reloading?.14:(gunMeleeActive?.055:(def.plasma?.42:.18));
     actionEntryBlend=smoothStep01(clamp(entryElapsed/entryDuration,0,1));
     pose.gunX=actionEntryPose.gunX+(pose.gunX-actionEntryPose.gunX)*actionEntryBlend;
     pose.gunY=actionEntryPose.gunY+(pose.gunY-actionEntryPose.gunY)*actionEntryBlend;
     pose.turn=actionEntryPose.turn+normAngle(pose.turn-actionEntryPose.turn)*actionEntryBlend;
+    if(gunMeleeActive)rifleBodyTurn=(actionEntryPose.bodyTurn||0)*(1-actionEntryBlend)+rifleBodyTurn*actionEntryBlend;
     if(actionEntryBlend>=1){
       if(pistol.reloading)pistol.reloadEntryPose=null;
-        else if(gunMeleeActive)pistol.meleeEntryPose=null;
+      else if(gunMeleeActive)pistol.meleeEntryPose=null;
       else{
         pistol.reloadExitPose=null;
         pistol.reloadExitElapsed=0;
@@ -14484,11 +14376,11 @@ const rifleAttack=['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShot
   // 왼손은 -Y 쪽의 몸 옆과 탄창 주머니에서 움직인다.
   let primaryHand=gunPoint(pose,def.primaryGrip.x,def.primaryGrip.y);
   let supportGrip=gunPoint(pose,def.supportGrip.x,def.supportGrip.y);
-  const rifleForwardSupportGrip=(def.receiverId||def.id)==='battleRifle'&&!rifleAttack&&
+  const rifleForwardSupportGrip=(def.receiverId||def.id)==='battleRifle'&&
     !pistol.reloading&&!magazinePickup.active;
   if(rifleForwardSupportGrip){
     // 정상 운용 때만 핸드가드 거의 끝을 잡아 7.62mm 반동을 눌러내는 긴 지지 자세를 만든다.
-    supportGrip=gunPoint(pose,17.3,-2.2);
+    supportGrip=lerpPoint(gunPoint(pose,17.3,-2.2),supportGrip,motion);
   }
   if(def.id==='pumpShotgun'&&!pistol.reloading&&(pistol.pumpActive||pistol.pumpActionOpen)){
     // Use the same timeline as the fore-end sprite: the support hand must
@@ -14733,13 +14625,13 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
     supportHand=lerpPoint(supportGrip,{x:7.0,y:-6.2},cover);
   }else if(smgAttack==='bodyPush'){
     // 오른손은 개머리판, 왼손은 핸드가드 쪽을 잡아 총몸 양 끝을 고정한다.
-    primaryHand=gunPoint(pose,-8.0,1.6);
-    supportHand=gunPoint(pose,10.5,-2.0);
+    primaryHand=lerpPoint(primaryHand,gunPoint(pose,-8,1.6),motion);
+    supportHand=lerpPoint(supportHand,gunPoint(pose,10.5,-2),motion);
   }else if(rifleAttack==='stockStrike'){
     const strike=rifleStockStrikePose(rifleProgress);
     // 왼손은 총구 가까이, 오른손은 리시버를 잡은 채 개머리판을 정면으로 민다.
     supportHand=lerpPoint(
-      supportGrip,gunPoint(pose,20,-1.2),strike.grip
+      supportHand,gunPoint(pose,20,-1.2),strike.grip
     );
     primaryHand=lerpPoint(
       primaryHand,gunPoint(pose,5,1.5),strike.grip
@@ -14753,7 +14645,9 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
     primaryHand=lerpPoint(primaryHand,gunPoint(pose,11.0,1.5),release);
   }
 
-  if(actionEntryPose&&actionEntryPose.supportHand){
+  // Melee hands already follow the interpolated sprite. A second world-space
+  // blend would move them off the sprite during a turn.
+  if(actionEntryPose&&actionEntryPose.supportHand&&!gunMeleeActive){
     supportHand=lerpPoint(actionEntryPose.supportHand,supportHand,actionEntryBlend);
     primaryHand=lerpPoint(actionEntryPose.primaryHand,primaryHand,actionEntryBlend);
   }
@@ -14790,15 +14684,15 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
       primaryHand=lerpPoint({x:-3,y:9},weaponPickupPose.primaryHand,weaponPickupPose.reach);
     }
   }
-  if(gunMeleeActive){
+  if(motion>0){
     const shoulders=playerShoulders();
-    const compact=gunMeleeCompactBlend();
+    const compact=motion;
     const limit=def.id==='sawedOff'||!['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol'].includes(def.id)
       ?23.25-4*compact:17.25-1.25*compact;
     const dx=primaryHand.x-shoulders.primary.x,dy=primaryHand.y-shoulders.primary.y;
     const reach=Math.hypot(dx,dy);
     if(reach>limit){
-      const t=(reach-limit)/reach,shiftX=-dx*t,shiftY=-dy*t;
+      const t=(reach-limit)/reach*motion,shiftX=-dx*t,shiftY=-dy*t;
       pose.gunX+=shiftX;pose.gunY+=shiftY;
       primaryHand={x:primaryHand.x+shiftX,y:primaryHand.y+shiftY};
       if(smgAttack||rifleAttack||shotgunAttack) supportHand={x:supportHand.x+shiftX,y:supportHand.y+shiftY};
@@ -14806,9 +14700,32 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
     const sx=supportHand.x-shoulders.support.x,sy=supportHand.y-shoulders.support.y;
     const supportReach=Math.hypot(sx,sy);
     if(supportReach>limit){
-      const t=limit/supportReach;
-      supportHand={x:shoulders.support.x+sx*t,y:shoulders.support.y+sy*t};
+      // Move the whole two-handed sprite first, within the other arm's reach.
+      // Clamping only the wrist pulls it off the rotating artwork.
+      const excess=(supportReach-limit)*motion;
+      const ux=sx/supportReach,uy=sy/supportReach;
+      if(!meleeAttack){
+        const px=primaryHand.x-shoulders.primary.x,py=primaryHand.y-shoulders.primary.y;
+        const along=px*ux+py*uy,across=px*uy-py*ux;
+        const shift=clamp(along+Math.sqrt(Math.max(0,limit*limit-across*across)),0,excess);
+        pose.gunX-=ux*shift;pose.gunY-=uy*shift;
+        primaryHand={x:primaryHand.x-ux*shift,y:primaryHand.y-uy*shift};
+      }
+      supportHand={x:supportHand.x-ux*excess,y:supportHand.y-uy*excess};
     }
+  }
+  // A combo snapshot already includes the previous arm limits and torso turn.
+  // Blend the finished rigs so the first follow-up frame is exactly continuous.
+  if(linkedEntry){
+    const t=smoothStep01(clamp(rifleMelee.elapsed/.055,0,1));
+    const from=actionEntryPose;
+    pose.gunX=from.gunX+(pose.gunX-from.gunX)*t;
+    pose.gunY=from.gunY+(pose.gunY-from.gunY)*t;
+    pose.turn=from.turn+normAngle(pose.turn-from.turn)*t;
+    rifleBodyTurn=from.bodyTurn+(rifleBodyTurn-from.bodyTurn)*t;
+    primaryHand=lerpPoint(from.primaryHand,primaryHand,t);
+    supportHand=lerpPoint(from.supportHand,supportHand,t);
+    if(t>=1)pistol.meleeEntryPose=null;
   }
   if(!guardWeaponContextActor){
     for(const s of [pistolMelee,smgMelee,rifleMelee,shotgunMelee]){
@@ -14821,8 +14738,8 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
   }
   return{
     progress,pose,primaryHand,supportHand,supportGrip,hydrogenTankAlpha,
-    sprintSupport:(!weaponSwitch.active&&!pistol.reloading&&!(def.plasma&&reloadExitActive)&&!pickupPose&&!meleeAttack&&def.id!=='sawedOff'&&['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol'].includes(def.id))
-      ?pistolOneHandBlend():0,
+    sprintSupport:(!weaponSwitch.active&&!pistol.reloading&&!(def.plasma&&reloadExitActive)&&!pickupPose&&def.id!=='sawedOff'&&['pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol'].includes(def.id))
+      ?pistolOneHandBlend()*(1-motion):0,
     newMagazine,newMagazineAngle,newMagazineAlpha,slideOffset,breakOpen,shotgunShellsInHand,moonClipInHand,
     oldMagazine,oldMagazineAngle,oldMagazineAlpha,
     bodyLean:Math.max(
@@ -14832,7 +14749,7 @@ const supportX=(def.receiverId||def.id)==='battleRifle'?17.3:
     weaponAlpha,
     pickupMagazineInHand:!!(pickupPose&&pickupPose.magazineInHand),
     meleeAttack,meleeProgress,meleePulse,meleeSideView,
-    smgAttack,smgProgress,rifleAttack,rifleProgress,rifleMeleeSideView,rifleBodyTurn,
+    motion,smgAttack,smgProgress,rifleAttack,rifleProgress,rifleBodyTurn,
     shotgunAttack,shotgunProgress
   };
 }
@@ -14888,7 +14805,7 @@ function drawSupportArm(rig){
   const hand=lerpPoint(rig.supportHand,{x:10.5+pump*2.2,y:-9.5},smoothStep01(rig.sprintSupport||0));
   let elbow=null;
   if(['battleRifle','auto762Rifle','assaultRifle','semi556Rifle','lmg','lmg762','semiShotgun','drumShotgun'].includes(currentWeaponDef().id)&&
-    !pistol.reloading&&!weaponSwitch.active&&!magazinePickup.active&&!rifleMelee.attack){
+    !pistol.reloading&&!weaponSwitch.active&&!magazinePickup.active&&(!rig.rifleAttack||rig.motion<1)){
     // Extend the upper arm sideways along the torso's left axis, not its forward axis.
     // Match drawRiggedArm's actual shoulder hinge; the wrist stays on the fore-end.
     const angle=torsoStanceAngle(true);
@@ -14905,7 +14822,7 @@ function drawSupportArm(rig){
       const mid=(lo+hi)/2,p=at(mid);
       if(Math.hypot(hand.x-p.x,hand.y-p.y)<=12.01)lo=mid;else hi=mid;
     }
-    elbow=at(lo);
+    elbow=at(lo*(1-(rig.motion||0)));
   }
   drawRiggedArm(
     supportShoulder.x,supportShoulder.y,
@@ -15018,18 +14935,7 @@ function drawPistolWeapon(rig){
   ctx.translate(pose.gunX,pose.gunY);
   ctx.rotate(pose.turn);
 
-if(rig.rifleMeleeSideView>0&&['battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','assaultRifle','semi556Rifle','lmg','pumpShotgun','grenadeLauncher'].includes(def.id)){
-    // 2타에서는 각 소총 길이에 맞춘 전용 옆면으로 넘어간다.
-    ctx.save();
-    ctx.globalAlpha=1-rig.rifleMeleeSideView;
-    drawPistolFrame(rig.breakOpen);
-    drawPistolSlide(rig.slideOffset);
-    ctx.restore();
-    ctx.save();
-    ctx.globalAlpha=rig.rifleMeleeSideView;
-    drawRifleMeleeSideProfile();
-    ctx.restore();
-  }else if(rig.meleeSideView>0&&def.id!=='sawedOff'){
+  if(rig.meleeSideView>0&&def.id!=='sawedOff'){
     // 손목이 비트는 동안 기존 탑뷰에서 임시 옆면으로 짧게 크로스페이드한다.
     ctx.save();
     ctx.globalAlpha=1-rig.meleeSideView;
@@ -20209,7 +20115,7 @@ function rifleStockSweepPose(p){
 
 function rifleStockStrikePose(p){
   p=clamp(p,0,1);
-  const chained=rifleMelee.chainedEntry;
+  const chained=rifleMelee.linkedPose&&!rifleMelee.wallReturn;
   const prepEnd=chained?.12:.22;
   const start=chained
     ?{turn:-2.68,side:-7.5,forward:7,bodyTurn:-.46}
@@ -20235,7 +20141,7 @@ function rifleStockStrikePose(p){
   }
   // 적중한 정확한 순간부터 즉시 회수한다. 별도의 반동 대기 구간은 없고,
   // 개머리판을 먼저 몸 쪽으로 빼낸 뒤 총을 돌려 기본 파지로 복귀하는 후딜을 둔다.
-  if(rifleMelee.hitDone&&rifleMelee.hitAtElapsed>=0){
+  if(rifleMelee.hitDone&&!rifleMelee.wallReturn&&rifleMelee.hitAtElapsed>=0){
     const sinceHit=rifleMelee.elapsed-rifleMelee.hitAtElapsed;
     if(sinceHit<.10){
       const u=clamp(sinceHit/.10,0,1);
@@ -20255,7 +20161,7 @@ function rifleStockStrikePose(p){
     return{
       turn:-Math.PI*(1-t)+.09*spring,
       side:-.55*spring,
-      forward:5*(1-t)-.8*spring,
+      forward:4*(1-t)-.8*spring,
       bodyTurn:.035*spring,
       drive:.22*(1-t),grip:1-t
     };
@@ -20276,6 +20182,7 @@ function rifleStockStrikePose(p){
 
 function beginRifleMeleeStage(attack,chained=false,flowingFromMuzzle=false){
   pistol.meleeEntryPose=snapshotCurrentGunMeleePose();
+  rifleMelee.linkedPose=chained&&rifleMelee.attack==='stockSweep';
   rifleMelee.attack=attack;
   rifleMelee.elapsed=0;
   const weaponId=currentWeaponDef().id;
@@ -20472,7 +20379,7 @@ function beginPistolMelee(){
   const second=!currentWeaponDef().plasma&&pistolMelee.secondWindow>0;
   pistol.reloadExitPose=null;
   pistol.reloadExitElapsed=0;
-  pistol.meleeEntryPose=snapshotCurrentWeaponPose();
+  pistol.meleeEntryPose=snapshotCurrentGunMeleePose();
   pistolMelee.attack=second?'magazine':'palm';
   pistolMelee.elapsed=0;
   const revolver=currentWeaponDef().revolver;
@@ -20486,7 +20393,7 @@ function beginPistolMelee(){
 }
 
 function beginPistolMagazineStrike(){
-  pistol.meleeEntryPose=null;
+  pistol.meleeEntryPose=snapshotCurrentGunMeleePose();
   pistolMelee.attack='magazine';
   pistolMelee.elapsed=0;
   pistolMelee.duration=currentWeaponDef().revolver?.39:.32;
