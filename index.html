@@ -1040,7 +1040,7 @@ const WEAPON_DEFS=[
     id:'smg',name:'.22 LR SUBMACHINE GUN',shortName:'SUBMACHINE GUN',
     fireMode:'AUTO',fireModes:['SEMI','AUTO'],automatic:true,
     magazineType:'smg22',magazineLabel:'40-RD SMG MAG',magSize:40,
-    range:920,reloadTime:1.78,fireDelay:.062,recoilImpulse:45,
+    range:920,reloadTime:1.78,fireDelay:.05,recoilImpulse:45,
     accuracyBase:.009,moveSpread:.016,sprintSpread:.050,
     turnSpread:.34,bloomPerShot:.0085,maxBloom:.085,bloomRecovery:.060,
     // 뒤판의 오른쪽 끝이 오른쪽 어깨에 닿고, 두 손은 총 아래/전방에 놓인다.
@@ -1162,7 +1162,7 @@ WEAPON_DEFS.splice(WEAPON_DEFS.findIndex(d=>d.id==='smg')+1,0,{
   ...WEAPON_DEFS.find(d=>d.id==='smg'),id:'smg9',receiverId:'smg',
   name:'9mm SUBMACHINE GUN',shortName:'9mm SMG',defaultAmmo:'nine',
   magazineType:'smg9',magazineLabel:'30-RD 9mm SMG MAG',magSize:30,
-  fireDelay:.08,recoilImpulse:59,reloadTime:1.88
+  fireDelay:.055,recoilImpulse:59,reloadTime:1.88
 });
 SystemCombat.bonuses.smg9=[...SystemCombat.bonuses.smg];
 SystemCombat.compatibleAmmo.smg9=['nine'];
@@ -16822,8 +16822,15 @@ const SIMULATION_ENEMY_TYPES=[
 // reacquire the trigger at grappling distance.
 const SIMULATION_CLOSE_FIRE_DELAY=.28;
 const SIMULATION_CLOSE_FIRE_DELAYS={
-  researcher:.35,guard:.32,riot:.27,soldier:.22,incompleteSuper:.18,superSoldier:.15
+  researcher:.15,guard:.15,riot:.15,soldier:.15,incompleteSuper:.15,superSoldier:.15
 };
+// Temporary common firearm proficiency. Physiology, armor and movement remain class-specific.
+const AH_FIRE_PROFICIENCY=SIMULATION_ENEMY_TYPES.find(type=>type.id==='superSoldier');
+for(const type of SIMULATION_ENEMY_TYPES){
+  type.accuracyScale=AH_FIRE_PROFICIENCY.accuracyScale;
+  type.fireDelay=AH_FIRE_PROFICIENCY.fireDelay;
+  type.reactionDelay=AH_FIRE_PROFICIENCY.reactionDelay;
+}
 for(const type of SIMULATION_ENEMY_TYPES)type.toughness=type.toughness??STOPPING_POWER_BALANCE.toughness[type.id]?.body??100;
 const ENEMY_BODY_ARMORS={none:null,guardVest:[15,100],soldierVest:[35,180],riotVest:[60,300]};
 const ENEMY_HEAD_ARMORS={none:null,guardCap:[5,50],soldierHelmet:[12,100],riotHelmet:[18,180]};
@@ -18092,7 +18099,7 @@ function updateCustomCompanions(dt){
       if(companionAimReadiness(ally,angle,distance).ready){
         // Reuse the actual player weapon path: pellets, ammo, recoil, cycling and effects.
         const fired=withGuardWeaponContext(ally,()=>firePistol(isDoubleBarrelId(def.id)?state.shotgunNextBarrel:null,'ally',ally));
-        if(fired){ally.burstShots=(ally.burstShots||0)+1;ally.shotCooldown=Math.max(def.fireDelay,def.automatic?.06:.14);}
+        if(fired){ally.burstShots=(ally.burstShots||0)+1;ally.shotCooldown=Math.max(def.fireDelay,def.automatic?.045:.14);}
       }
     }
   }
@@ -18113,7 +18120,7 @@ function companionAimReadiness(ally,targetAngle,distance){
   return simulationEnemyAimReadiness(ally,targetAngle,distance<270,distance>390,distance);
 }
 function companionNeedsBurstRest(ally,def,distance){
-  return !def.plasma&&ally.burstRest<=0&&(ally.burstShots||0)>=4&&
+  return !def.plasma&&ally.burstRest<=0&&(ally.burstShots||0)>=(isSmgId(def.id)?8:4)&&
     ally.weaponState.accuracyBloom>def.maxBloom*(distance>300?.48:.72);
 }
 function simulationEnemyLabel(type){return uiLanguage==='ko'?type.ko:type.en}
@@ -25179,8 +25186,7 @@ const AI_AIM_PROFILES={
   companion:{cursorSpeed:330,wobbleAngle:.024,wobbleRate:1.12,leadTime:.18,bodyLock:.20,fireAcquire:.10,headRise:.52}
 };
 function simulationAIAimProfile(enemy){
-  if(enemy?.customCompanion&&!enemy.standardAllyAI)return AI_AIM_PROFILES.companion;
-  return AI_AIM_PROFILES[enemy?.enemyKind||enemy?.enemyType?.id]||AI_AIM_PROFILES.guard;
+  return AI_AIM_PROFILES.superSoldier;
 }
 function simulationEnemyTurnRate(){
   return AI_UNIFIED_BODY_TURN_RATE;
@@ -25260,7 +25266,7 @@ function updateSimulationAIAimCursor(enemy,target,dt){
     (enemy.aiBodyLock||0)>=(quickSemiSequence?.08:profile.bodyLock);
   enemy.aiHeadProgress=combatStyle(enemy)==='assault'||combatStyle(enemy)==='maggot'?0:openingBodyShot?0:clamp((enemy.aiHeadProgress||0)+
     (stableEnough?(quickSemiSequence?(enemy.enemyKind==='superSoldier'?3.3:2.7):
-      farHeadBurst?(enemy.enemyKind==='riot'?1.5:enemy.enemyKind==='incompleteSuper'?1.9:2.3):
+      farHeadBurst?2.3:
       profile.headRise):-1.75)*dt,0,1);
   const headMode=(enemy.aiHeadProgress||0)>.72;
   const head=renderedHeadCenter(target);
@@ -25388,10 +25394,9 @@ function simulationEnemyFireDelay(enemy,distance){
     (enemy.enemyType.fireDelay-closeDelay)*cadenceBlend);
 }
 
-const SIMULATION_FIRE_SKILL={researcher:0,guard:.25,riot:.58,soldier:.68,incompleteSuper:.84,superSoldier:1};
+const SIMULATION_FIRE_SKILL={researcher:1,guard:1,riot:1,soldier:1,incompleteSuper:1,superSoldier:1};
 function simulationEnemyFarHeadBurst(enemy,target,distance){
-  const id=enemy?.enemyKind||enemy?.enemyType?.id;
-  if(!['riot','incompleteSuper','superSoldier'].includes(id)||!target?.hp)return false;
+  if(!target?.hp)return false;
   const def=WEAPON_BY_ID[enemy.weaponState?.weaponId||enemy.pistolState?.weaponId];
   if(!def?.automatic)return false;
   const angle=Math.atan2(target.y-enemy.y,target.x-enemy.x);
@@ -25402,7 +25407,7 @@ function simulationEnemyFarHeadBurst(enemy,target,distance){
 function simulationEnemyAutomaticPlan(enemy,distance,def){
   const id=enemy.enemyKind||enemy.enemyType?.id||'guard';
   const skill=SIMULATION_FIRE_SKILL[id]??.25;
-  const trained=['soldier','riot','incompleteSuper','superSoldier'].includes(id);
+  const trained=true;
   const target=enemy.combatTarget||player;
   const targetAngle=Math.atan2(target.y-enemy.y,target.x-enemy.x);
   const maxSight=simulationEnemySightReach(targetAngle);
@@ -25422,8 +25427,8 @@ function simulationEnemyAutomaticPlan(enemy,distance,def){
     band='close';burst=8+Math.round(skill*7);
     pause=.34-skill*.18;
   }
+  if(isSmgId(def.id)){burst=Math.ceil(burst*1.4);pause*=.65;}
   if(def.id==='lmg'&&band!=='far')burst+=band==='close'?4:2;
-  if(id==='researcher'&&band!=='far')pause*=.8;
   return{band,burst,pause,rangeRatio,effectiveRange};
 }
 function scheduleSimulationEnemyNextShot(enemy,distance,def){
@@ -25432,6 +25437,10 @@ function scheduleSimulationEnemyNextShot(enemy,distance,def){
   if(!def.automatic){
     enemy.aiBurstRemaining=0;enemy.aiFireBand='single';
     return simulationEnemyFireDelay(enemy,distance)*(.92+Math.random()*.16);
+  }
+  if(aiSprintingFire(enemy)&&distance>(combatStyle(enemy)==='assault'?170:120)){
+    enemy.aiBurstRemaining=0;enemy.aiFireBand='advance';
+    return Math.max(.035,def.fireDelay);
   }
   if(enemy.aiCatchup){
     // Break an old burst while the cursor makes a fast predictive reacquisition.
@@ -26332,7 +26341,7 @@ function updateGrenadeEscapeFire(actor,target,dt){
       if(firearmSpriteWallContact(def,pistolPoseAt(currentReloadProgress(def)),0,0,actor))return false;
       return firePistol(isDoubleBarrelId(def.id)?state.shotgunNextBarrel:null,'ally',actor);
     });
-    if(fired){actor.burstShots=(actor.burstShots||0)+1;actor.shotCooldown=Math.max(def.fireDelay,def.automatic?.06:.14);}
+    if(fired){actor.burstShots=(actor.burstShots||0)+1;actor.shotCooldown=Math.max(def.fireDelay,def.automatic?.045:.14);}
   }else if(!updateSimulationEnemyWeaponContact(actor,dt)&&fireSimulationEnemyPistol(actor)){
     actor.fireTimer=scheduleSimulationEnemyNextShot(actor,distance,def);
   }
