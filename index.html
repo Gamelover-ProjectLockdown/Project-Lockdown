@@ -5557,7 +5557,10 @@ function applyBulletKnockback(actor,projectile,region,payload){
   actor.pushVelocityX=(actor.pushVelocityX||0)+Math.cos(projectile.angle)*impulse;
   actor.pushVelocityY=(actor.pushVelocityY||0)+Math.sin(projectile.angle)*impulse;
   const speed=Math.hypot(actor.pushVelocityX,actor.pushVelocityY);
-  if(speed>110){actor.pushVelocityX*=110/speed;actor.pushVelocityY*=110/speed;}
+  // A sustained volley should stagger an AH, not push it backward faster than
+  // its cautious forward walk can recover.
+  const maxPushSpeed=superType?42:110;
+  if(speed>maxPushSpeed){actor.pushVelocityX*=maxPushSpeed/speed;actor.pushVelocityY*=maxPushSpeed/speed;}
 }
 function systemDirectHit(actor,values,region,angle,options=null){
   if(!actorCanReceiveHit(actor)||actor.hp<=0)return null;
@@ -26734,9 +26737,10 @@ function updateSimulationEnemies(frameDt){
         closeCombat&&!isSuperPhysiology(enemy)?-smoothStep01(clamp((190-distance)/130,0,1)):0;
       const style=combatStyle(enemy);
       const approach=style==='assault'?170:style==='berserker'?120:220;
+      const advanceRate=style==='standard'&&isSuperPhysiology(enemy)?.75:.35;
       const radial=style==='maggot'&&distance<320?-.55:rangeCorrection<0&&distance<approach?-.35:
         (style==='assault'||style==='berserker')&&distance>approach?.85:
-        !['researcher','guard','soldier'].includes(enemy.enemyKind)&&distance>220?.35:0;
+        !['researcher','guard','soldier'].includes(enemy.enemyKind)&&distance>220?advanceRate:0;
       const mx=tangentX+Math.cos(targetAngle)*radial+formation.x;
       const my=tangentY+Math.sin(targetAngle)*radial+formation.y;
       const length=Math.max(1,Math.hypot(mx,my));
