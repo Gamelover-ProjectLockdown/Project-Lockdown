@@ -1604,7 +1604,7 @@ function playObstacleHitSound(x,y,ammoId,volumeScale=1,pitchScale=1){
   playOneShotSample(voice,masterVolumeLevel/100*(rifle?.57:(lightImpact?.58:.50))*volumeScale/(1+distance/260));
 }
 function drawBulletChip(context,fragment){
-  context.fillStyle=`rgb(${fragment.color})`;
+  context.fillStyle=fragment.glass?`rgba(${fragment.color},.68)`:`rgb(${fragment.color})`;
   context.beginPath();context.moveTo(-fragment.size,-fragment.size*.35);
   context.lineTo(fragment.size*.65,-fragment.size*.55);
   context.lineTo(fragment.size,fragment.size*.25);
@@ -5406,7 +5406,30 @@ function systemActorState(actor){
   state.updatedAt=lightingTime;actor.systemCombat=state;return state;
 }
 let systemLastHit=null;
+function helmetChips(actor,result,angle){
+  if(!(result.armorBefore>0)||!(result.armorWear>0)||actor.hp<=0)return;
+  const id=wornSprite(actor,true);
+  if(!id)return;
+  const outward=angle+Math.PI,broken=result.armorAfter===0;
+  const visor=id==='riotHelmet'&&Math.cos(outward-(actor.headAngle??actor.angle??0))>=.5-1e-9;
+  const cap=id==='guardCap';
+  if(!broken&&lightingTime-(actor.lastHelmetChipTime??-Infinity)<.045)return;
+  actor.lastHelmetChipTime=lightingTime;
+  const x=actor.x+Math.cos(outward)*5,y=actor.y+Math.sin(outward)*5;
+  const fragments=[],count=(cap?2:visor?6:4)+(broken?4:0);
+  for(let i=0;i<count;i++){
+    const glass=visor&&i%3!==2,dir=outward+(Math.random()-.5)*2.8,speed=45+Math.random()*145;
+    const color=glass?(i%2?'151,210,232':'207,239,248'):cap?'56,82,119':
+      i%2?'154,164,164':id==='riotHelmet'?'64,81,102':'106,132,86';
+    fragments.push({glass,color,vx:Math.cos(dir)*speed,vy:Math.sin(dir)*speed,
+      rotation:dir,spin:(Math.random()-.5)*30,size:(.7+Math.random()*.8)*(broken?1.5:1)});
+  }
+  bulletImpacts.push({x,y,life:.32,maxLife:.32,fragments});
+  if(bulletImpacts.length>180)bakeBulletImpact(bulletImpacts.shift());
+  if(!cap)playWinterSound(visor?'glass':'metal',.16*gunshotAcousticGain(actor));
+}
 function systemApplyReaction(actor,result,angle=0,bullet=false){
+  if(result.region==='head')helmetChips(actor,result,angle);
   if(actor===player&&result.region==='head'&&result.impact>=10)triggerHeadImpactScreenShake(result.impact,angle);
   if(result.stun>0){
     actor.disabledUntil=Math.max(actor.disabledUntil||0,systemActorState(actor).disabledUntil);actor.disabledHitAt=lightingTime;
@@ -6830,7 +6853,7 @@ function updateInjection(actor,dt){
   }
   if(!state.recovering)return false;
   state.recoveryElapsed=Math.min(state.recoveryDuration,state.recoveryElapsed+dt);
-  const targetHealing=actor.maxHp*.20*clamp(state.recoveryElapsed/state.recoveryDuration,0,1);
+  const targetHealing=actor.maxHp*.40*clamp(state.recoveryElapsed/state.recoveryDuration,0,1);
   const healing=Math.max(0,targetHealing-state.healingAllocated);
   if(healing>0){
     const before=actorVitality(actor);
@@ -17907,6 +17930,11 @@ function clearCompanionCombatMemory(ally){
 function usesMeleeMovement(actor){
   return !actor.armed||actor.meleeEquipped||!!actor.equipmentTransition?.melee;
 }
+function aiUsesShotgun(actor){
+  const id=actor.weaponState?.weaponId||actor.pistolState?.weaponId||actor.weaponId;
+  return isDoubleBarrelId(id)||id==='pumpShotgun'||!!WEAPON_BY_ID[id]?.magShotgun;
+}
+function shotgunRadial(distance){return distance<40?-.35:distance>120?.35:0;}
 function combatMovementGate(actor,distance,sees){
   if(usesMeleeMovement(actor))return true;
   if(!sees){actor.combatHoldUntil=0;return true;}
@@ -17915,11 +17943,11 @@ function combatMovementGate(actor,distance,sees){
   if(!actor.combatHoldUntil){
     actor.combatHoldUntil=lightingTime+(defensive?1.8:1.15);
   }
-  const tooClose=distance<(defensive?108:78);
+  const shotgun=aiUsesShotgun(actor);
+  const tooClose=shotgun?shotgunRadial(distance)<0:distance<(defensive?108:78);
   if(tooClose||actor.tacticalRetreat)return true;
   if(lightingTime<actor.combatHoldUntil)return false;
-  const advance=!defensive&&distance>220;
-  return advance;
+  return shotgun?shotgunRadial(distance)>0:!defensive&&distance>220;
 }
 function noteCombatReposition(actor,moved){
   if(moved>.08)actor.repositionHoldUntil=lightingTime+
@@ -18058,7 +18086,7 @@ function updateCustomCompanions(dt){
             ally.disengaging||
             (ally.weaponState?.weaponId==='grenadeLauncher'&&distance<170)
               ?-1
-              :distance<108?-.35:!['researcher','guard','soldier'].includes(ally.enemyKind)&&distance>220?.35:0;
+              :aiUsesShotgun(ally)?shotgunRadial(distance):distance<108?-.35:!['researcher','guard','soldier'].includes(ally.enemyKind)&&distance>220?.35:0;
           const radial=allowCombatMove?desiredRadial:0;
           const lateral=ally.meleeEquipped&&allowCombatMove?(ally.ammoExhausted?0:(ally.lateralIntent||0)*.38):0;
           const mx=Math.cos(angle)*radial-Math.sin(angle)*lateral,my=Math.sin(angle)*radial+Math.cos(angle)*lateral;
@@ -26626,12 +26654,13 @@ function updateSimulationEnemies(frameDt){
       refreshSimulationMovementIntent(enemy);
     }
     enemy.hesitation=Math.max(0,(enemy.hesitation||0)-dt);
-    const closeCombat=seesPlayer&&distance<270;
-    const distantCombat=seesPlayer&&distance>390;
+    const combatDistance=distance+(aiUsesShotgun(enemy)?100:0);
+    const closeCombat=seesPlayer&&combatDistance<270;
+    const distantCombat=seesPlayer&&combatDistance>390;
     const searching=enemy.behavior==='search';
-    const panicSpread=seesPlayer&&distance<270
-      ?(.040+(1-smoothStep01((distance-45)/225))*.085)
-      :(seesPlayer&&distance<350?.010:0);
+    const panicSpread=closeCombat
+      ?(.040+(1-smoothStep01((combatDistance-45)/225))*.085)
+      :(seesPlayer&&combatDistance<350?.010:0);
     const closeSpreadTarget=panicSpread;
     enemy.closeCombatSpread=(enemy.closeCombatSpread||0)+
       (closeSpreadTarget-(enemy.closeCombatSpread||0))*Math.min(1,dt*8);
@@ -26667,7 +26696,7 @@ function updateSimulationEnemies(frameDt){
       const rangeCorrection=enemy.tacticalRetreat||
         (enemy.weaponState?.weaponId==='grenadeLauncher'&&distance<170)?-1.1:
         closeCombat&&!isSuperPhysiology(enemy)?-smoothStep01(clamp((190-distance)/130,0,1)):0;
-      const radial=rangeCorrection<0?-.35:
+      const radial=aiUsesShotgun(enemy)&&!enemy.tacticalRetreat?shotgunRadial(distance):rangeCorrection<0?-.35:
         !['researcher','guard','soldier'].includes(enemy.enemyKind)&&distance>220?.35:0;
       const mx=tangentX+Math.cos(targetAngle)*radial;
       const my=tangentY+Math.sin(targetAngle)*radial;
