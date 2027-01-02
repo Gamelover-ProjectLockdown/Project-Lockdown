@@ -24995,7 +24995,7 @@ function aiFormationSteer(actor){
     const along=((actor.x-ally.x)*tx+(actor.y-ally.y)*ty)/length;
     const cross=(dx*ty-dy*tx)/length;
     if(along>8&&along<length&&Math.abs(cross)<31){
-      const direction=Math.sign(cross)||actor.strafeDirection||1;
+      const direction=-Math.sign(cross)||actor.strafeDirection||1;
       x+=-ty/length*direction*.7;y+=tx/length*direction*.7;
     }
   }
