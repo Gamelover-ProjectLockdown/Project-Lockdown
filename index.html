@@ -24972,7 +24972,8 @@ function aiAllyInLine(actor,target){
 const COMBAT_STYLES={standard:'Standard',marksman:'Marksman',assault:'Assault',deathWish:'Death-Wish',berserker:'Berserker',maggot:'Maggot',fuckingMaggot:'Fucking Maggot'};
 function combatStyle(actor){return actor.combatStyle||'standard';}
 function combatStyleAllowed(style,spec){
-  if(style==='deathWish')return spec.melee!=='none'&&['primary1','primary2','sidearm'].every(key=>!spec[key]||spec[key]==='none');
+  if(style==='deathWish')return spec.melee!=='none'&&Number(spec.grenades||0)===0&&
+    ['primary1','primary2','sidearm'].every(key=>!spec[key]||spec[key]==='none');
   const ids=[spec.primary1,spec.primary2,spec.sidearm].filter(id=>id&&id!=='none');
   if(style==='marksman')return !ids.some(id=>['shotgun','sawedOff','pumpShotgun','semiShotgun','drumShotgun','smg','smg9'].includes(id));
   if(style==='berserker')return !ids.some(id=>WEAPON_BY_ID[id]?.sniper||WEAPON_BY_ID[id]?.grenadeLauncher);
@@ -26159,6 +26160,7 @@ function grenadeCover(actor,tx,ty){
     (a.x-actor.x)*ux+(a.y-actor.y)*uy<220&&Math.abs((a.x-actor.x)*uy-(a.y-actor.y)*ux)<110);
 }
 function startEnemyGrenadeThrow(enemy,opponent,seesTarget){
+  if(['deathWish','fuckingMaggot'].includes(combatStyle(enemy)))return false;
   const counteringGuard=seesTarget&&shouldEnemyHoldFire(opponent,enemy);
   if(enemy.grenadeCount<=0||enemy.grenadeAction||lightingTime<enemyGrenadeReadyAt||lightingTime<(enemy.grenadeCheckAt||0)||
     (enemy.disabledUntil||0)>lightingTime||(enemy.meleeEquipped&&!counteringGuard)||enemy.equipmentTransition||enemy.weaponState?.reloading||
@@ -26369,6 +26371,9 @@ function walkDuringThrow(actor,state,dt){
   actor.movePhase+=moved*.06;
 }
 function updateEnemyGrenadeThrow(enemy,dt){
+  if(['deathWish','fuckingMaggot'].includes(combatStyle(enemy))){
+    enemy.grenadeAction=null;enemy.grenadeRetreat=null;enemy.grenadeWindup=0;return false;
+  }
   if((enemy.disabledUntil||0)>lightingTime){enemy.grenadeAction=null;enemy.grenadeRetreat=null;enemy.grenadeWindup=0;return false;}
   if(enemy.grenadeRetreat&&!enemy.grenadeAction){
     const goal=enemy.grenadeRetreat;
