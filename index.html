@@ -2993,6 +2993,8 @@ function updateAllyMagazinePickup(ally,dt){
 
 function allyFire(ally){
   const state=ally.weaponState;
+  const target=ally.targetRef;
+  if(isDoubleBarrelId(state?.weaponId)&&!doubleBarrelFireRange(ally,target,target?Math.hypot(target.x-ally.x,target.y-ally.y):Infinity))return false;
   if(!state)return false;
   if(!state.chamberRound&&(!state.magazine||state.magazine.rounds.length===0)){
     startGuardReload(ally);
@@ -3207,7 +3209,7 @@ function updateSquadAllies(dt){
     // 플레이어는 추종 대상이 아니라 작전반경의 중심점이다.
     // 바깥으로 이탈했을 때만 반경 안쪽의 임의 지점으로 복귀한다.
     if(playerDistance>ALLY_OPERATION_RADIUS){
-      ally.targetRef=null;ally.burstRemaining=0;
+      ally.targetRef=null;ally.doubleBarrelTarget=null;ally.burstRemaining=0;
       const returnX=formationAnchor.x;
       const returnY=formationAnchor.y;
       const dx=returnX-ally.x,dy=returnY-ally.y;
@@ -3328,7 +3330,9 @@ function updateSquadAllies(dt){
         }
       }
 
-      const preferred=ally.weaponId==='shotgun'?(emergencyShotgun?155:115):(ally.weaponId==='smg'?320:255);
+      const doubleBarrel=isDoubleBarrelId(ally.weaponState?.weaponId);
+      doubleBarrelFireRange(ally,target,distance);
+      const preferred=doubleBarrel?120:(ally.weaponId==='smg'?320:255);
 
       // 이동 의도는 일정 시간 유지한다. 예전처럼 거리 경계/랜덤값 때문에
       // 프레임마다 전진↔후퇴가 뒤집히며 부들부들 떨지 않게 한다.
@@ -3346,7 +3350,7 @@ function updateSquadAllies(dt){
       else if(distance<preferred-90)ally.rangeMode=-1;
       else if(Math.abs(distance-preferred)<48)ally.rangeMode=0;
 
-      let radial=ally.rangeMode!==0?ally.rangeMode:ally.combatRadial*.42;
+      let radial=doubleBarrel?shotgunRadial(distance):ally.rangeMode!==0?ally.rangeMode:ally.combatRadial*.42;
       let strafe=(distance<170?.30:.62)*ally.combatStrafe;
       let desiredX=Math.cos(targetAngle)*radial+Math.cos(targetAngle+Math.PI/2)*strafe;
       let desiredY=Math.sin(targetAngle)*radial+Math.sin(targetAngle+Math.PI/2)*strafe;
@@ -17246,7 +17250,7 @@ function maintainCompanionWeapon(ally,peaceful){
     ally.closeSwitchTarget=target;ally.closeSwitchDistance=100+Math.random()*50;
   }
   const shotgun=state=>state&&['shotgun','sawedOff','pumpShotgun','semiShotgun','drumShotgun'].includes(state.weaponId);
-  if(!ally.meleeEquipped&&shotgun(s)&&distance>(ally.closeSwitchDistance||125)+30&&
+  if(!ally.meleeEquipped&&shotgun(s)&&(isDoubleBarrelId(s.weaponId)?distance>=150:distance>(ally.closeSwitchDistance||125)+30)&&
     !s.reloading&&!s.pumpActive){
     const primary=ally.primarySlots.find(state=>state&&state!==s&&!shotgun(state)&&companionHasSupply(ally,state));
     if(primary){ally.tacticalSidearm=false;beginCompanionEquipmentSwitch(ally,primary,false);return;}
@@ -17930,6 +17934,19 @@ function clearCompanionCombatMemory(ally){
 function usesMeleeMovement(actor){
   return !actor.armed||actor.meleeEquipped||!!actor.equipmentTransition?.melee;
 }
+// Track the current visible engagement even during cooldown or reload.
+function doubleBarrelFireRange(actor,target,distance){
+  const state=actor.weaponState||actor.pistolState;
+  if(!isDoubleBarrelId(state?.weaponId)){
+    actor.doubleBarrelTarget=null;
+    return true;
+  }
+  const continuing=actor.doubleBarrelTarget===target&&actor.doubleBarrelState===state;
+  const allowed=!!target&&target.hp>0&&!actor.meleeEquipped&&(distance<=120||(continuing&&distance<150));
+  actor.doubleBarrelTarget=allowed?target:null;
+  actor.doubleBarrelState=allowed?state:null;
+  return allowed;
+}
 function aiUsesShotgun(actor){
   const id=actor.weaponState?.weaponId||actor.pistolState?.weaponId||actor.weaponId;
   return isDoubleBarrelId(id)||id==='pumpShotgun'||!!WEAPON_BY_ID[id]?.magShotgun;
@@ -18022,6 +18039,7 @@ function updateCustomCompanions(dt){
     const gx=sees?aimPoint.x:hearing?ally.heardX:ally.lastSeenX,gy=sees?aimPoint.y:hearing?ally.heardY:ally.lastSeenY;
     const memory=(ally.visualMemory>0||hearing)&&Number.isFinite(gx)&&Number.isFinite(gy);
     const distance=memory?Math.hypot(gx-ally.x,gy-ally.y):Infinity;
+    const withinShotRange=doubleBarrelFireRange(ally,sees?target:null,distance);
     const playerDistance=Math.hypot(player.x-ally.x,player.y-ally.y);
     const supporting=memory&&ally.sharedIntelTimer>0;
     const regroup=!(sees&&distance<AI_GUN_MELEE_RANGE)&&companionShouldRegroup(ally,playerDistance,sees||supporting,dt);
@@ -18138,7 +18156,7 @@ function updateCustomCompanions(dt){
     if(companionNeedsBurstRest(ally,def,distance)){
       ally.burstRest=.22+Math.random()*.18;ally.burstShots=0;
     }
-    if(sees&&!ally.sprinting&&!contact&&(def.id!=='grenadeLauncher'||distance>155)&&
+    if(sees&&withinShotRange&&!ally.sprinting&&!contact&&(def.id!=='grenadeLauncher'||distance>155)&&
       (ally.disabledUntil||0)<=lightingTime&&loaded&&!state.reloading&&ally.shotCooldown<=0&&ally.burstRest<=0&&!lineBlocked(ally.x,ally.y,target.x,target.y)){
       const angle=Math.atan2(gy-ally.y,gx-ally.x);
       if(companionAimReadiness(ally,angle,distance).ready){
@@ -25018,6 +25036,10 @@ function fireSimulationEnemyPistol(enemy){
   if(!enemy.armed||enemy.hp<=0||(enemy.combatTarget||player).hp<=0||!state||state.reloading||
     flashAimBlocked(enemy)||((enemy.sprintBlend||0)>.12&&!enemy.grenadeEscape?.hipFire)||
     shouldEnemyHoldFire(enemy.combatTarget||player,enemy))return false;
+  if(isDoubleBarrelId(state.weaponId)){
+    const target=enemy.combatTarget||player;
+    if(!doubleBarrelFireRange(enemy,target,Math.hypot(target.x-enemy.x,target.y-enemy.y)))return false;
+  }
   if(ahSemiRifleFollowupPending(enemy,enemy.combatTarget))return false;
   if(enemy.combatTarget&&simulationEnemyFarHeadBurst(enemy,enemy.combatTarget,
     Math.hypot(enemy.combatTarget.x-enemy.x,enemy.combatTarget.y-enemy.y))&&
@@ -26303,7 +26325,7 @@ function updateGrenadeEscapeFire(actor,target,dt){
   if(actor.equipmentTransition||actor.magazinePickup?.active||actor.aiGunMeleeBusy)return;
   maintainCompanionWeapon(actor,false);
   const state=actor.weaponState,def=WEAPON_BY_ID[state.weaponId];
-  if(!def||actor.equipmentTransition||state.reloading||!companionLoaded(actor)||
+  if(!def||!doubleBarrelFireRange(actor,target,distance)||actor.equipmentTransition||state.reloading||!companionLoaded(actor)||
     actor.reactionTimer>0||def.grenadeLauncher&&distance<=155||
     (actor.isAlly&&!actor.standardAllyAI?actor.shotCooldown>0||actor.burstRest>0:actor.fireTimer>0)||
     !simulationEnemyAimReadiness(actor,angle,distance<270,distance>390,distance).ready||
@@ -26548,6 +26570,7 @@ function updateSimulationEnemies(frameDt){
       }
       enemy.senseTimer=.11+Math.random()*.09;
     }
+    doubleBarrelFireRange(enemy,seesPlayer?opponent:null,distance);
     enemy.reactionTimer=Math.max(0,(enemy.reactionTimer||0)-dt*actionScale);
     enemy.heardTimer=Math.max(0,(enemy.heardTimer||0)-dt);
     enemy.visualMemory=Math.max(0,(enemy.visualMemory||0)-dt);
