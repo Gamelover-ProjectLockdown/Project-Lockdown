@@ -7039,7 +7039,7 @@ function settleWeaponStateForRespawn(state){
 
 function respawnPlayer(){
   if(playerDeath.active)return false; // Death now returns to the menu after the fade.
-  player.systemCombat=null;player.systemBleedUntil=0;player.disabledUntil=0;player.guardBrokenUntil=0;
+  player.bodyArmorId=null;player.headArmorId=null;player.systemCombat=null;player.systemBleedUntil=0;player.disabledUntil=0;player.guardBrokenUntil=0;
   clearExplosionScreenShake();
   if(!playerDeath.active||playerDeath.elapsed<playerDeath.readyDelay)return false;
   shoulderCharge.active=false;shoulderCharge.cooldown=0;
@@ -9439,7 +9439,7 @@ function startArmorPickup(){
 
   START_CELL_ARMOR.active=false;
   player.defense=PLAYER_BASE_DEFENSE+START_CELL_ARMOR.defenseBonus;
-  player.armorEquipped=true;
+  player.armorEquipped=true;player.bodyArmorId='soldierVest';player.headArmorId='soldierHelmet';
   const combat=systemActorState(player);combat.vest=SystemCombat.armor(SystemCombat.profiles.player.vest);combat.helmet=SystemCombat.armor(SystemCombat.profiles.player.helmet);
   player.armorPickupFlash=1;
   return true;
@@ -13064,7 +13064,9 @@ function drawTestSubjects(corpsePass=null){
     ctx.fillStyle=hit?'#7b3932':soldier?'#18201c':'#202a31';ctx.fillRect(-9,-9,18,18);
     ctx.fillStyle=hit?'#bd7967':soldier?'#35483d':'#40515d';ctx.fillRect(-7,-9,14,17);
     ctx.fillStyle='#171b1e';ctx.fillRect(-7,-8,3,14);
+    drawArmorTile(wornSprite(subject,false));
     drawSharedHeadLocal();
+    drawArmorTile(wornSprite(subject,true));
     if(subject.unarmedTest){
       // P키 시험용 군인: 무기는 들지 않고 양팔만 자연스럽게 내린 표적 상태.
       ctx.save();ctx.rotate(-.18);ctx.fillStyle='#2e4136';ctx.fillRect(3,-6,15,5);ctx.fillStyle='#b88969';ctx.fillRect(15,-6,6,5);ctx.restore();
@@ -15017,7 +15019,65 @@ function torsoStanceAngle(longGunStance){
   // full shooting twist while the gun reverses direction.
   return (longGunStance?.62:.49)-Math.max(0,attack)*(longGunStance?.31:.20);
 }
-function drawPlayerTorso(longGunStance=false,firearmStance=false){
+// Pixel sprites face +X in the same local space as the head and torso.
+const armorTiles=new Map();
+function drawArmorTile(id,broken=false){
+  if(!id||id==='none')return;
+  let tile=armorTiles.get(id);
+  if(!tile){
+    tile=document.createElement('canvas');tile.width=40;tile.height=36;
+    const c=tile.getContext('2d');
+    c.translate(18,18);c.scale(2,2);
+    const box=(x,y,w,h,color)=>{c.fillStyle=color;c.fillRect(x,y,w,h);};
+    const ink='#10181e',gold='#ebbd60';
+    const guard=id==='guardCap'||id==='guardVest',riot=id==='riotHelmet'||id==='riotVest';
+    const [dark,base,light,rim]=guard?['#1a283a','#304766','#516d8b','#829ab1']:
+      riot?['#182029','#35404c','#596875','#96abb4']:['#273329','#506248','#778966','#a8b390'];
+    if(id==='guardCap'){
+      box(3,-3,5,6,ink);box(7,-2,1.5,4,ink);box(4,-2.5,3.5,5,dark);box(7,-1.5,1,3,light);
+      box(-5,-3,10,6,ink);box(-4,-4,8,8,ink);box(-3,-5,6,10,ink);
+      box(-4.5,-2.5,9,5,base);box(-3.5,-3.5,7,7,base);box(-2.5,-4.5,5,9,base);
+      box(-2.5,-4,5,1,light);box(-2.5,3,5,1.5,dark);box(-4,-.5,7,.5,dark);
+      box(-1,-1,1.5,1.5,rim);box(3,-3,1,6,dark);box(3,-1.5,1.5,3,gold);box(2.5,-.5,1,1,gold);
+    }else if(id.endsWith('Helmet')){
+      box(-6,-3,11,6,ink);box(-5,-5,9,10,ink);box(-3,-6,6,12,ink);
+      box(-5.5,-2.5,10,5,dark);box(-4.5,-4.5,8,9,dark);box(-2.5,-5.5,5,11,dark);
+      box(-4.5,-3,8,6,base);box(-3,-4.5,6,8.5,base);box(-2,-4.5,4,1,light);
+      box(-3,-3.5,5,1,light);box(-2,-4,2,.5,rim);box(-4,2.5,7,1,dark);
+      for(const y of [-5.5,4]){box(-2,y,3,1.5,ink);box(-1.5,y+.5,2,.5,rim);}
+      if(riot){
+        box(3,-4,3,8,ink);box(4,-3.5,2.5,7,'#446677');box(6,-3,1,6,'#91bfd0');
+        box(5,-3,1.5,2,'#ccebf2');box(-4,-.5,7,1,dark);
+      }else{box(-4,-2,2,2,dark);box(1,0,2,2,light);box(3,-3,1,6,dark);}
+    }else{
+      const w=riot?7:6;
+      box(-w,-6,w*2,12,ink);box(-w+.5,-5.5,w*2-1,11,base);
+      box(-w,-4,2,8,dark);box(-w+.5,-3,1,6,light);
+      for(const side of [-1,1]){
+        const y=side<0?-8:5;
+        box(-4,y,8,3,ink);box(-3.5,y+.5,7,2,base);box(-3,y+.5,5,.5,rim);
+        box(1,y+.5,1.5,2,guard?gold:light);
+        if(riot){box(-5,y,2,3,ink);box(-4.5,y+.5,1,2,light);}
+      }
+      for(let y=-4.5;y<5;y+=3.5){box(w-2.5,y,2.5,2.5,dark);box(w-2,y,1.5,.5,rim);}
+      box(-3,-4,6,8,dark);box(-2.5,-3.5,5,7,base);
+    }
+    armorTiles.set(id,tile);
+  }
+  ctx.save();ctx.imageSmoothingEnabled=false;ctx.drawImage(tile,-9,-9,20,18);
+  if(broken){ctx.fillStyle='#b68263';ctx.fillRect(-3,-2,1,2);ctx.fillRect(-2,-1,1,2);}
+  ctx.restore();
+}
+function wornSprite(actor,head){
+  const id=head?actor.headArmorId:actor.bodyArmorId;
+  if(actor===player&&teamSandbox.active&&teamSandbox.editing)return id;
+  const gear=head?actor.systemCombat?.helmet:actor.systemCombat?.vest;
+  if(!gear)return !head&&actor.armorEquipped&&!actor.systemCombat?'soldierVest':null;
+  if(id&&id!=='none'&&id!=='fieldArmor')return id;
+  if(head)return gear.defense===5?'guardCap':gear.defense===18?'riotHelmet':'soldierHelmet';
+  return gear.defense===15?'guardVest':gear.defense===60?'riotVest':'soldierVest';
+}
+function drawPlayerTorso(longGunStance=false,firearmStance=false,previewArmor){
   ctx.save();
   if(firearmStance)ctx.rotate(torsoStanceAngle(longGunStance));
   const actor=guardWeaponContextActor||bloodSurfaceActor||player;
@@ -15031,21 +15091,9 @@ function drawPlayerTorso(longGunStance=false,firearmStance=false){
     drawHumanPanel(.1,side<0?-7.1:4.9,4.7,2.2,.9,cloth.base);
     drawHumanPanel(.4,side<0?-6.8:5.1,3.5,.65,.3,cloth.light);
   }
-  if(player.armorEquipped){
-    const plate=humanMaterial(spritePaletteColor('armorBase','#364139'));
-    drawHumanPanel(-5.5,-5.5,10.3,11,1.9,plate.edge);
-    drawHumanPanel(-4.8,-4.9,8.9,9.8,1.5,plate.base);
-    drawHumanPanel(-3.7,-3.9,6.8,7.8,1.3,plate.shadow);
-    drawHumanPanel(-3.2,-3.5,5.9,6.7,1,plate.base);
-    drawHumanPanel(-3,-3.4,5.5,.7,.3,plate.light);
-    for(const side of [-1,1]){
-      drawHumanPanel(.6,side<0?-6.8:4.2,3.8,2.5,.6,plate.shadow);
-      drawHumanPanel(1,side<0?-6.2:4.6,2.8,.6,.2,plate.light);
-    }
-    ctx.fillStyle=plate.edge;
-    for(const x of [-2.5,-.4,1.7])ctx.fillRect(x,-2.8,.45,5.6);
-    drawHumanPanel(-5.7,-3.9,1.6,3.5,.4,plate.shadow);
-    drawHumanPanel(-5.7,.4,1.6,3.5,.4,plate.shadow);
+  const vest=previewArmor===undefined?wornSprite(actor,false):previewArmor;
+  if(vest&&vest!=='none'){
+    drawArmorTile(vest,actor.systemCombat?.vest?.hp===0);
   }else{
     ctx.strokeStyle=cloth.shadow;ctx.lineWidth=.55;ctx.beginPath();
     ctx.moveTo(-3.6,-4.7);ctx.quadraticCurveTo(-1,-3.5,1.7,-4.7);
@@ -15085,6 +15133,8 @@ function drawPlayerHead(point,bodyLean){
   ctx.rotate(player.headAngle);
 
   drawSharedHeadLocal();
+  const wearer=guardWeaponContextActor||bloodSurfaceActor||player;
+  drawArmorTile(wornSprite(wearer,true),wearer.systemCombat?.helmet?.hp===0);
   drawBloodSurface(bloodSurfaceActor||player,'head',-3,-4,7,8);
   ctx.restore();
 }
@@ -16806,7 +16856,7 @@ for(const target of shootingRangeDummies){
 extraMeleeDummies.push(...shootingRangeDummies);
 const SIMULATION_ENEMY_TYPES=[
   {id:'researcher',ko:'연구원 (일반인)',en:'RESEARCHER',hp:100,accuracyScale:3.0,fireDelay:1.0,reactionDelay:.42,decisionMin:.38,decisionMax:.58,visualMemory:10,hearingScale:.78,armedSpeed:28,searchSpeed:44,meleeSpeed:72,meleeAggression:.30,meleeDamageScale:.52,defaultBodyArmor:'none',defaultHeadArmor:'none'},
-  {id:'guard',ko:'경비원',en:'GUARD',hp:125,accuracyScale:2.15,fireDelay:.85,reactionDelay:.30,decisionMin:.30,decisionMax:.48,visualMemory:12,hearingScale:.90,armedSpeed:33,searchSpeed:53,meleeSpeed:90,meleeAggression:.55,meleeDamageScale:.65,defaultBodyArmor:'guardVest',defaultHeadArmor:'none'},
+  {id:'guard',ko:'경비원',en:'GUARD',hp:125,accuracyScale:2.15,fireDelay:.85,reactionDelay:.30,decisionMin:.30,decisionMax:.48,visualMemory:12,hearingScale:.90,armedSpeed:33,searchSpeed:53,meleeSpeed:90,meleeAggression:.55,meleeDamageScale:.65,defaultBodyArmor:'guardVest',defaultHeadArmor:'guardCap'},
   {id:'soldier',ko:'군인',en:'SOLDIER',hp:150,accuracyScale:1.0,fireDelay:.38,reactionDelay:.18,decisionMin:.20,decisionMax:.34,visualMemory:15,hearingScale:1.0,armedSpeed:38,searchSpeed:63,meleeSpeed:108,meleeAggression:.82,meleeDamageScale:.78,defaultBodyArmor:'soldierVest',defaultHeadArmor:'soldierHelmet'},
   {id:'riot',ko:'진압반',en:'RIOT',hp:200,accuracyScale:1.35,fireDelay:.55,reactionDelay:.24,decisionMin:.24,decisionMax:.40,visualMemory:13,hearingScale:.96,armedSpeed:31,searchSpeed:52,meleeSpeed:96,meleeAggression:.90,meleeDamageScale:.95,defaultBodyArmor:'riotVest',defaultHeadArmor:'riotHelmet'},
   {id:'incompleteSuper',ko:'불완전 AH',en:'INCOMPLETE AH',hp:1000,accuracyScale:.92,fireDelay:.34,reactionDelay:.15,decisionMin:.17,decisionMax:.29,visualMemory:17,hearingScale:1.08,armedSpeed:PLAYER_SPEED,searchSpeed:PLAYER_SPEED,meleeSpeed:PLAYER_SPEED,meleeAggression:1.05,meleeDamageScale:1.18,defaultBodyArmor:'soldierVest',defaultHeadArmor:'none'},
@@ -16821,7 +16871,8 @@ const SIMULATION_CLOSE_FIRE_DELAYS={
 };
 for(const type of SIMULATION_ENEMY_TYPES)type.toughness=type.toughness??STOPPING_POWER_BALANCE.toughness[type.id]?.body??100;
 const ENEMY_BODY_ARMORS={none:null,guardVest:[15,100],soldierVest:[35,180],riotVest:[60,300]};
-const ENEMY_HEAD_ARMORS={none:null,soldierHelmet:[12,100],riotHelmet:[18,180]};
+const ENEMY_HEAD_ARMORS={none:null,guardCap:[5,50],soldierHelmet:[12,100],riotHelmet:[18,180]};
+SystemCombat.profiles.guard.helmet=ENEMY_HEAD_ARMORS.guardCap;
 const ENEMY_BODY_ARMOR_IDS=Object.keys(ENEMY_BODY_ARMORS),ENEMY_HEAD_ARMOR_IDS=Object.keys(ENEMY_HEAD_ARMORS);
 const ENEMY_PRIMARY_IDS=['none','smg','smg9','assaultRifle','semi556Rifle','lmg','battleRifle','auto762Rifle','lmg762','semiShotgun','drumShotgun','pumpShotgun','shotgun','grenadeLauncher'];
 const ENEMY_SIDEARM_IDS=['none','pistol','pistol9','revolver','heavyRevolver','governmentRevolver','plasmaPistol','sawedOff'];
@@ -16979,6 +17030,7 @@ function syncPlacedTeamActors(){
     if(placement){
       const spec=placement.spec;
       player.x=spec.x;player.y=spec.y;player.maxHp=spec.hp;player.defense=spec.defense;
+      player.bodyArmorId=spec.bodyArmor;player.headArmorId=spec.headArmor;
       player.battleTeam=placement.team;player.armorEquipped=spec.bodyArmor!=='none';
       const gear=[spec.primary1,spec.primary2,spec.sidearm,spec.melee,spec.grenades].join('|');
       if(teamSandbox.previewPlayerGear!==gear){applyLaboratoryLoadout(spec);teamSandbox.previewPlayerGear=gear;}
@@ -17624,7 +17676,7 @@ function corpseLootRows(){
  for(const drop of corpse.lootMagazines||[])rows.push({kind:'magazine',drop,
   label:`${drop.magazine.magazineType}  ${drop.magazine.rounds.length}/${drop.magazine.capacity}`});
  for(const drop of corpse.lootWeapons||[])rows.push({kind:'weapon',drop,label:localizedWeaponName(drop.weaponId)});
- for(const drop of corpse.lootArmor||[])rows.push({kind:'armor',drop,label:(drop.slot==='helmet'?'HELMET':'VEST')+' '+Math.ceil(drop.armor.hp)+'/'+drop.armor.max});
+ for(const drop of corpse.lootArmor||[])rows.push({kind:'armor',drop,label:armorDropName(drop)+' '+Math.ceil(drop.armor.hp)+'/'+drop.armor.max});
  return rows;
 }
 function corpseLootPanelRect(){return{x:W/2-162,y:H/2-124,w:324,h:244};}
@@ -17730,17 +17782,19 @@ function tryPickupEnemyArmor(){
  if(old)enemyArmorDrops.push({x:player.x+18,y:player.y+18,slot:drop.slot,armorId:oldId||'fieldArmor',armor:old,corpseOwner:null});
  return true;
 }
+function armorDropName(drop){
+ return drop.armorId&&drop.armorId!=='fieldArmor'?enemyArmorLabel(drop.armorId):drop.slot==='helmet'?'HELMET':'VEST';
+}
 function drawEnemyArmorDrops(){
  for(const drop of enemyArmorDrops){
   const p=worldToScreen(drop.x,drop.y);if(p.x<-24||p.x>W+24||p.y<-24||p.y>H+24)continue;
   ctx.save();ctx.translate(p.x,p.y);
   ctx.fillStyle='rgba(0,0,0,.45)';ctx.fillRect(-9,-7,18,15);
-  ctx.fillStyle=drop.armor.hp>0?'#87958b':'#625f57';
-  if(drop.slot==='helmet'){ctx.fillRect(-6,-5,12,7);ctx.fillRect(-7,1,14,3);ctx.fillStyle='#36413e';ctx.fillRect(-4,-2,8,2);}
-  else{ctx.fillRect(-6,-6,12,13);ctx.fillRect(-9,-5,3,5);ctx.fillRect(6,-5,3,5);ctx.fillStyle='#43514b';ctx.fillRect(-4,-3,8,7);}
+  ctx.scale(1.25,1.25);
+  drawArmorTile(drop.armorId==='fieldArmor'?(drop.slot==='helmet'?'soldierHelmet':'soldierVest'):drop.armorId,drop.armor.hp<=0);
   ctx.restore();
   if(pickupFocused(drop,56,24)){
-   const label=`[F] ${drop.slot==='helmet'?(uiLanguage==='ko'?'헬멧':'HELMET'):(uiLanguage==='ko'?'조끼':'VEST')} ${Math.ceil(drop.armor.hp)}/${drop.armor.max}`;
+   const label=`[F] ${armorDropName(drop)} ${Math.ceil(drop.armor.hp)}/${drop.armor.max}`;
    ctx.save();ctx.font='bold 12px monospace';ctx.textAlign='center';ctx.fillStyle='#e5dab0';ctx.fillText(label,p.x,p.y-16);ctx.restore();
   }
  }
@@ -21599,7 +21653,6 @@ function drawMeleeActor(actor,attack,pulse,outfit=null){
   player.bodyAngle=previousBodyAngle;
   player.headAngle=previousHeadAngle;
 
-  // All actors use the supplied head, without the old helmet overlay.
   bloodSurfaceActor=savedBloodActor;
 }
 
@@ -22800,7 +22853,7 @@ function resetMeleeSandbox(){
   dualWield.returnPose=null;
   cancelPendingWeaponPickup();
   clearPlayerFlashEffect();
-  player.systemCombat=null;player.systemBleedUntil=0;player.disabledUntil=0;stopLocomotion(player);
+  player.bodyArmorId=null;player.headArmorId=null;player.systemCombat=null;player.systemBleedUntil=0;player.disabledUntil=0;stopLocomotion(player);
   for(const actor of [...meleeDummies,...squadAllies]){actor.systemCombat=null;actor.disabledUntil=0;}
   clearExplosionScreenShake();
   grenadeState.fuse=null;grenadeState.pendingAction=null;grenadeEquipKeyHeld=false;grenadeWheel.open=false;holsterGrenade();
@@ -24094,7 +24147,7 @@ function simulationPanelLayout(){
     start:{x:cx-150,y:footerY,w:140,h:42},clear:{x:cx+10,y:footerY,w:140,h:42}};
 }
 function enemyArmorLabel(id,head=false){
-  const ko=uiLanguage==='ko',labels={none:ko?'없음':'NONE',guardVest:ko?'경비 조끼':'GUARD VEST',soldierVest:ko?'군용 방탄복':'SOLDIER VEST',riotVest:ko?'진압 방탄복':'RIOT VEST',soldierHelmet:ko?'군용 방탄모':'SOLDIER HELMET',riotHelmet:ko?'진압 방탄모':'RIOT HELMET'};
+  const ko=uiLanguage==='ko',labels={none:ko?'없음':'NONE',guardCap:ko?'경비용 캡':'GUARD CAP',guardVest:ko?'경비 조끼':'GUARD VEST',soldierVest:ko?'군용 방탄복':'SOLDIER VEST',riotVest:ko?'진압 방탄복':'RIOT VEST',soldierHelmet:ko?'군용 방탄모':'SOLDIER HELMET',riotHelmet:ko?'진압 방탄모':'RIOT HELMET'};
   return labels[id]||id;
 }
 function enemyLoadoutDisplay(key,value){
@@ -27880,8 +27933,11 @@ function buildSpriteRoomEntries(){
   spriteRoomEntries.length=0;
   const add=(group,label,draw)=>spriteRoomEntries.push({group,label,draw});
   add('캐릭터 / CHARACTER','머리 / HEAD',drawSharedHeadLocal);
+  for(const id of [...ENEMY_HEAD_ARMOR_IDS,...ENEMY_BODY_ARMOR_IDS]){
+    if(id!=='none')add('방어구 / ARMOR',enemyArmorLabel(id),()=>drawArmorTile(id));
+  }
   for(const armor of [false,true])add('캐릭터 / CHARACTER',armor?'몸통 · 방어구 / ARMORED TORSO':'몸통 / TORSO',()=>{
-    const saved=player.armorEquipped;try{player.armorEquipped=armor;drawPlayerTorso(false);}finally{player.armorEquipped=saved;}
+    drawPlayerTorso(false,false,armor?'soldierVest':null);
   });
   add('캐릭터 / CHARACTER','팔·손 / ARM + HAND',()=>drawRiggedArm(-9,0,9,0,1));
   add('캐릭터 / CHARACTER','위팔 / UPPER ARM',()=>drawLimbSegment(-4.25,0,4.25,0,5,'#a96f52'));
@@ -28044,7 +28100,7 @@ systemInspector.addEventListener('mouseenter',()=>{mouse.down=false;mouse.aim=fa
 document.getElementById('systemApplyPreset').addEventListener('click',()=>{
   const actor=document.getElementById('systemWatchPlayer').checked?player:systemLastHit;if(!actor||actor.hp<=0)return;
   const id=document.getElementById('systemPreset').value;actor.systemProfileId=id;
-  actor.systemCombat=SystemCombat.create(id,true);actor.systemCombat.updatedAt=lightingTime;
+  actor.bodyArmorId=null;actor.headArmorId=null;actor.systemCombat=SystemCombat.create(id,true);actor.systemCombat.updatedAt=lightingTime;
   actor.hp=actor.maxHp=SystemCombat.profiles[id].hp;actor.vitalityMax=actor.vitality=actor.maxHp;actor.vitalTerminal=false;actor.disabledUntil=0;actor.systemBleedUntil=0;
   if(actor===player)player.armorEquipped=!!actor.systemCombat.vest;
   actor.pushVelocityX=0;actor.pushVelocityY=0;
@@ -28052,7 +28108,8 @@ document.getElementById('systemApplyPreset').addEventListener('click',()=>{
 });
 document.getElementById('systemRepairArmor').addEventListener('click',()=>{
   const actor=document.getElementById('systemWatchPlayer').checked?player:systemLastHit;if(!actor)return;
-  const s=systemActorState(actor);s.vest=SystemCombat.armor(s.profile.vest);s.helmet=SystemCombat.armor(s.profile.helmet);
+  const s=systemActorState(actor);
+  for(const gear of [s.vest,s.helmet])if(gear)gear.hp=gear.max;
   if(actor===player)player.armorEquipped=!!s.vest;
 });
 let last=performance.now();
@@ -31533,7 +31590,7 @@ const TEAM_MELEE_COST={none:0,knife:15,armingSword:55,longsword:80};
 function teamEquipmentCost(key,id){
   if(key==='melee')return TEAM_MELEE_COST[id]||0;
   if(key==='bodyArmor')return id==='none'?0:id==='riotVest'?140:80;
-  if(key==='headArmor')return id==='none'?0:id==='riotHelmet'?100:60;
+  if(key==='headArmor')return id==='none'?0:id==='guardCap'?25:id==='riotHelmet'?100:60;
   return TEAM_WEAPON_COST[id]||0;
 }
 const teamInputs={};
@@ -31685,7 +31742,7 @@ function teamUnitCost(spec){
     (TEAM_WEAPON_COST[spec.primary1]||0)+(TEAM_WEAPON_COST[spec.primary2]||0)+
     (TEAM_WEAPON_COST[spec.sidearm]||0)+(TEAM_MELEE_COST[spec.melee]||0)+
     (spec.bodyArmor==='none'?0:spec.bodyArmor==='riotVest'?140:80)+
-    (spec.headArmor==='none'?0:spec.headArmor==='riotHelmet'?100:60)+
+    teamEquipmentCost('headArmor',spec.headArmor)+
     Math.max(0,Number(spec.grenades)||0)*30;
 }
 function teamBattleCost(team){return teamBattleRoster[team].reduce((total,spec)=>total+teamUnitCost(spec),0);}
