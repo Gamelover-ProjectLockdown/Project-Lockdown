@@ -2993,8 +2993,7 @@ function updateAllyMagazinePickup(ally,dt){
 
 function allyFire(ally){
   const state=ally.weaponState;
-  const target=ally.targetRef;
-  if(isDoubleBarrelId(state?.weaponId)&&!doubleBarrelFireRange(ally,target,target?Math.hypot(target.x-ally.x,target.y-ally.y):Infinity))return false;
+  if(!aiCanFire(ally,ally.targetRef))return false;
   if(!state)return false;
   if(!state.chamberRound&&(!state.magazine||state.magazine.rounds.length===0)){
     startGuardReload(ally);
@@ -3209,7 +3208,7 @@ function updateSquadAllies(dt){
     // 플레이어는 추종 대상이 아니라 작전반경의 중심점이다.
     // 바깥으로 이탈했을 때만 반경 안쪽의 임의 지점으로 복귀한다.
     if(playerDistance>ALLY_OPERATION_RADIUS){
-      ally.targetRef=null;ally.doubleBarrelTarget=null;ally.burstRemaining=0;
+      ally.targetRef=null;ally.burstRemaining=0;
       const returnX=formationAnchor.x;
       const returnY=formationAnchor.y;
       const dx=returnX-ally.x,dy=returnY-ally.y;
@@ -3330,9 +3329,7 @@ function updateSquadAllies(dt){
         }
       }
 
-      const doubleBarrel=isDoubleBarrelId(ally.weaponState?.weaponId);
-      doubleBarrelFireRange(ally,target,distance);
-      const preferred=doubleBarrel?120:(ally.weaponId==='smg'?320:255);
+      const preferred=ally.weaponId==='shotgun'?(emergencyShotgun?155:115):(ally.weaponId==='smg'?320:255);
 
       // 이동 의도는 일정 시간 유지한다. 예전처럼 거리 경계/랜덤값 때문에
       // 프레임마다 전진↔후퇴가 뒤집히며 부들부들 떨지 않게 한다.
@@ -3350,7 +3347,7 @@ function updateSquadAllies(dt){
       else if(distance<preferred-90)ally.rangeMode=-1;
       else if(Math.abs(distance-preferred)<48)ally.rangeMode=0;
 
-      let radial=doubleBarrel?shotgunRadial(distance):ally.rangeMode!==0?ally.rangeMode:ally.combatRadial*.42;
+      let radial=ally.rangeMode!==0?ally.rangeMode:ally.combatRadial*.42;
       let strafe=(distance<170?.30:.62)*ally.combatStrafe;
       let desiredX=Math.cos(targetAngle)*radial+Math.cos(targetAngle+Math.PI/2)*strafe;
       let desiredY=Math.sin(targetAngle)*radial+Math.sin(targetAngle+Math.PI/2)*strafe;
@@ -5849,92 +5846,22 @@ function updateProjectiles(dt){
       swordDeflection=false;
     }
 
-    if(teamSandbox.active&&(projectileTeam==='blue'||projectileTeam==='red')){
-      const endX=projectile.x+ux*distance,endY=projectile.y+uy*distance;
-      const opponents=projectileTeam==='blue'
-        ?combatSubjectsAlongSegment(projectile.x,projectile.y,endX,endY)
-        :squadAllies;
-      for(const subject of opponents){
-        if(!actorCanReceiveHit(subject)||subject.battleTeam===projectileTeam||
-          subject===projectile.sourceRef||subject===player)continue;
-        let hitDistance=rayActorSpriteDistance(projectile.x,projectile.y,ux,uy,
-          subject,SUBJECT_OCCLUDER_RADIUS,distance);
-        let headHit=false;
-        if(projectile.headTarget===subject){
-          const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,subject);
-          if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
-        }
-        if(hitDistance<distance){distance=hitDistance;target=subject;projectile.headshot=headHit;
-          transmitterTarget=null;swordDeflection=false;}
+    // Rounds can hit the first body on their path, including a teammate.
+    const endX=projectile.x+ux*distance,endY=projectile.y+uy*distance;
+    const bodies=new Set([...combatSubjectsAlongSegment(projectile.x,projectile.y,endX,endY),...squadAllies,player]);
+    for(const subject of bodies){
+      if(subject===projectile.sourceRef||subject===projectile.sourceRef?.owner||subject===player&&projectile.owner==='player')continue;
+      if(!actorCanReceiveHit(subject))continue;
+      const radius=subject===player?PLAYER_RADIUS:subject.r||SUBJECT_OCCLUDER_RADIUS;
+      let hitDistance=rayActorSpriteDistance(projectile.x,projectile.y,ux,uy,subject,radius,distance);
+      let headHit=false;
+      if(projectile.headTarget===subject){
+        const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,subject);
+        if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
       }
-      if(player.hp>0&&player.battleTeam&&player.battleTeam!==projectileTeam){
-        let hitDistance=rayActorSpriteDistance(projectile.x,projectile.y,ux,uy,
-          player,PLAYER_RADIUS,distance);
-        let headHit=false;
-        if(projectile.headTarget===player){
-          const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,player);
-          if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
-        }
-        if(hitDistance<distance){distance=hitDistance;target=player;projectile.headshot=headHit;
-          transmitterTarget=null;swordDeflection=false;}
-      }
-    }else if(projectile.owner==='player'||projectile.owner==='ally'){
-      const endX=projectile.x+ux*distance,endY=projectile.y+uy*distance;
-      for(const subject of combatSubjectsAlongSegment(projectile.x,projectile.y,endX,endY)){
-        if(!actorCanReceiveHit(subject)||subject.isAlly||subject===projectile.sourceRef)continue;
-        let hitDistance=rayActorSpriteDistance(
-          projectile.x,projectile.y,ux,uy,
-          subject,SUBJECT_OCCLUDER_RADIUS,distance
-        );
-        let headHit=false;
-        if(projectile.headTarget===subject){
-          const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,subject);
-          if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
-        }
-        if(hitDistance<distance){
-          distance=hitDistance;
-          target=subject;
-          projectile.headshot=headHit;
-          transmitterTarget=null;
-          swordDeflection=false;
-        }
-      }
-    }else{
-      if(player.hp>0){
-        let hitDistance=rayActorSpriteDistance(
-          projectile.x,projectile.y,ux,uy,
-          player,PLAYER_RADIUS,distance
-        );
-        let headHit=false;
-        if(projectile.headTarget===player){
-          const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,player);
-          if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
-        }
-        if(hitDistance<distance){
-          distance=hitDistance;
-          target=player;
-          projectile.headshot=headHit;
-          transmitterTarget=null;
-          swordDeflection=false;
-        }
-      }
-      for(const ally of squadAllies){
-        if(ally.hp<=0)continue;
-        let hitDistance=rayActorSpriteDistance(
-          projectile.x,projectile.y,ux,uy,ally,ally.r,distance
-        );
-        let headHit=false;
-        if(projectile.headTarget===ally){
-          const headDistance=aimedHeadRayDistance(projectile.x,projectile.y,ux,uy,ally);
-          if(headDistance<=projectile.remaining){hitDistance=headDistance;headHit=true;}
-        }
-        if(hitDistance<distance){
-          distance=hitDistance;
-          target=ally;
-          projectile.headshot=headHit;
-          transmitterTarget=null;
-          swordDeflection=false;
-        }
+      if(hitDistance<distance){
+        distance=hitDistance;target=subject;projectile.headshot=headHit;
+        transmitterTarget=null;swordDeflection=false;
       }
     }
 
@@ -6891,6 +6818,7 @@ function injectionShelter(actor,threat){
 }
 function updateAIInjection(actor,dt,threat){
   actor.injectionApproach=false;
+  if(combatStyle(actor)==='deathWish'||combatStyle(actor)==='fuckingMaggot')return false;
   if((actor.vitalStumbleUntil||0)>lightingTime)return false;
   if(actor.vitalTerminal&&actor.simulationEnemy&&!isSuperPhysiology(actor)&&
     lightingTime-(actor.vitalFallStarted||0)<.45)return true;
@@ -16970,7 +16898,7 @@ const simulationControl={open:false,typeIndex:0,typePage:0,count:3,flash:0,press
   scroll:0,grenades:0,bodyArmor:'none',headArmor:'none',primary1:'assaultRifle',primary2:'none',sidearm:'pistol',melee:'knife'};
 function companionTypeDefaults(typeIndex){
   const type=SIMULATION_ENEMY_TYPES[typeIndex],profile=SystemCombat.profiles[type.id];
-  return {typeIndex,hp:profile.hp,defense:profile.body[0],
+  return {typeIndex,hp:profile.hp,defense:profile.body[0],combatStyle:'standard',
     bodyArmor:type.defaultBodyArmor,headArmor:type.defaultHeadArmor,
     grenades:['researcher','guard'].includes(type.id)?0:3};
 }
@@ -17102,7 +17030,7 @@ function placeTeamUnit(team,x,y,spec=simulationSpecification(),deferSync=false){
 function simulationSpecification(){
   const c=simulationControl.companionMode?companionMaker:simulationControl;
   const spec={...companionTypeDefaults(c.typeIndex)};
-  for(const key of ['typeIndex','hp','defense','bodyArmor','headArmor','primary1','primary2','sidearm','melee','grenades'])
+  for(const key of ['typeIndex','hp','defense','bodyArmor','headArmor','combatStyle','primary1','primary2','sidearm','melee','grenades'])
     if(c[key]!==undefined)spec[key]=c[key];
   return spec;
 }
@@ -17246,11 +17174,23 @@ function maintainCompanionWeapon(ally,peaceful){
   const s=ally.weaponState,d=WEAPON_BY_ID[s.weaponId];
   const target=ally.customCompanion&&!ally.standardAllyAI?ally.targetRef:ally.combatTarget;
   const distance=target?.hp>0?Math.hypot(target.x-ally.x,target.y-ally.y):Infinity;
+  const style=combatStyle(ally);
+  if(style==='deathWish'&&ally.loadout?.melee!=='none'){
+    if(!ally.meleeEquipped)beginCompanionEquipmentSwitch(ally,s,true);
+    return;
+  }
+  if(style==='berserker'&&target?.hp>0&&distance<=120&&ally.loadout?.melee!=='none'){
+    ally.berserkerTarget=target;
+    if(!ally.meleeEquipped)beginCompanionEquipmentSwitch(ally,s,true);
+    return;
+  }
+  if(style==='berserker'&&ally.berserkerTarget?.hp>0&&ally.meleeEquipped)return;
+  if(style==='berserker'&&ally.berserkerTarget?.hp<=0)ally.berserkerTarget=null;
   if(!Number.isFinite(ally.closeSwitchDistance)||target!==ally.closeSwitchTarget){
     ally.closeSwitchTarget=target;ally.closeSwitchDistance=100+Math.random()*50;
   }
   const shotgun=state=>state&&['shotgun','sawedOff','pumpShotgun','semiShotgun','drumShotgun'].includes(state.weaponId);
-  if(!ally.meleeEquipped&&shotgun(s)&&(isDoubleBarrelId(s.weaponId)?distance>=150:distance>(ally.closeSwitchDistance||125)+30)&&
+  if(!ally.meleeEquipped&&shotgun(s)&&distance>(ally.closeSwitchDistance||125)+30&&
     !s.reloading&&!s.pumpActive){
     const primary=ally.primarySlots.find(state=>state&&state!==s&&!shotgun(state)&&companionHasSupply(ally,state));
     if(primary){ally.tacticalSidearm=false;beginCompanionEquipmentSwitch(ally,primary,false);return;}
@@ -17932,26 +17872,13 @@ function clearCompanionCombatMemory(ally){
   if(ally.aiMeleeRush)ally.aiMeleeRush.active=false;
 }
 function usesMeleeMovement(actor){
-  return !actor.armed||actor.meleeEquipped||!!actor.equipmentTransition?.melee;
+  return combatStyle(actor)==='deathWish'||!actor.armed||actor.meleeEquipped||!!actor.equipmentTransition?.melee;
 }
 // Track the current visible engagement even during cooldown or reload.
-function doubleBarrelFireRange(actor,target,distance){
-  const state=actor.weaponState||actor.pistolState;
-  if(!isDoubleBarrelId(state?.weaponId)){
-    actor.doubleBarrelTarget=null;
-    return true;
-  }
-  const continuing=actor.doubleBarrelTarget===target&&actor.doubleBarrelState===state;
-  const allowed=!!target&&target.hp>0&&!actor.meleeEquipped&&(distance<=120||(continuing&&distance<150));
-  actor.doubleBarrelTarget=allowed?target:null;
-  actor.doubleBarrelState=allowed?state:null;
-  return allowed;
-}
 function aiUsesShotgun(actor){
   const id=actor.weaponState?.weaponId||actor.pistolState?.weaponId||actor.weaponId;
   return isDoubleBarrelId(id)||id==='pumpShotgun'||!!WEAPON_BY_ID[id]?.magShotgun;
 }
-function shotgunRadial(distance){return distance<40?-.35:distance>120?.35:0;}
 function combatMovementGate(actor,distance,sees){
   if(usesMeleeMovement(actor))return true;
   if(!sees){actor.combatHoldUntil=0;return true;}
@@ -17960,11 +17887,13 @@ function combatMovementGate(actor,distance,sees){
   if(!actor.combatHoldUntil){
     actor.combatHoldUntil=lightingTime+(defensive?1.8:1.15);
   }
-  const shotgun=aiUsesShotgun(actor);
-  const tooClose=shotgun?shotgunRadial(distance)<0:distance<(defensive?108:78);
+  const style=combatStyle(actor),offset=style==='assault'?-50:style==='berserker'?-100:style==='maggot'?100:0;
+  if(style==='assault'||style==='berserker')return distance>220+offset||actor.tacticalRetreat;
+  if(style==='maggot')return distance<320||actor.tacticalRetreat;
+  const tooClose=distance<(defensive?108:78)+offset;
   if(tooClose||actor.tacticalRetreat)return true;
   if(lightingTime<actor.combatHoldUntil)return false;
-  return shotgun?shotgunRadial(distance)>0:!defensive&&distance>220;
+  return style==='marksman'||style==='fuckingMaggot'?false:!defensive&&distance>220+offset;
 }
 function noteCombatReposition(actor,moved){
   if(moved>.08)actor.repositionHoldUntil=lightingTime+
@@ -18039,7 +17968,7 @@ function updateCustomCompanions(dt){
     const gx=sees?aimPoint.x:hearing?ally.heardX:ally.lastSeenX,gy=sees?aimPoint.y:hearing?ally.heardY:ally.lastSeenY;
     const memory=(ally.visualMemory>0||hearing)&&Number.isFinite(gx)&&Number.isFinite(gy);
     const distance=memory?Math.hypot(gx-ally.x,gy-ally.y):Infinity;
-    const withinShotRange=doubleBarrelFireRange(ally,sees?target:null,distance);
+    
     const playerDistance=Math.hypot(player.x-ally.x,player.y-ally.y);
     const supporting=memory&&ally.sharedIntelTimer>0;
     const regroup=!(sees&&distance<AI_GUN_MELEE_RANGE)&&companionShouldRegroup(ally,playerDistance,sees||supporting,dt);
@@ -18104,9 +18033,10 @@ function updateCustomCompanions(dt){
             ally.disengaging||
             (ally.weaponState?.weaponId==='grenadeLauncher'&&distance<170)
               ?-1
-              :aiUsesShotgun(ally)?shotgunRadial(distance):distance<108?-.35:!['researcher','guard','soldier'].includes(ally.enemyKind)&&distance>220?.35:0;
+              :distance<108?-.35:!['researcher','guard','soldier'].includes(ally.enemyKind)&&distance>220?.35:0;
+          const blockedAlly=sees?aiAllyInLine(ally,target):null;
           const radial=allowCombatMove?desiredRadial:0;
-          const lateral=ally.meleeEquipped&&allowCombatMove?(ally.ammoExhausted?0:(ally.lateralIntent||0)*.38):0;
+          const lateral=blockedAlly&&allowCombatMove?(ally.x<blockedAlly.x?-.6:.6):ally.meleeEquipped&&allowCombatMove?(ally.ammoExhausted?0:(ally.lateralIntent||0)*.38):0;
           const mx=Math.cos(angle)*radial-Math.sin(angle)*lateral,my=Math.sin(angle)*radial+Math.cos(angle)*lateral;
           ally.sprinting=radial>0&&companionMeleeChaseSprintIntent(ally,distance);
           const scale=companionMovementSpeed(ally,ally.sprinting)/Math.max(1,Math.hypot(mx,my));
@@ -18156,7 +18086,7 @@ function updateCustomCompanions(dt){
     if(companionNeedsBurstRest(ally,def,distance)){
       ally.burstRest=.22+Math.random()*.18;ally.burstShots=0;
     }
-    if(sees&&withinShotRange&&!ally.sprinting&&!contact&&(def.id!=='grenadeLauncher'||distance>155)&&
+    if(sees&&aiCanFire(ally,target)&&!ally.sprinting&&!contact&&(def.id!=='grenadeLauncher'||distance>155)&&
       (ally.disabledUntil||0)<=lightingTime&&loaded&&!state.reloading&&ally.shotCooldown<=0&&ally.burstRest<=0&&!lineBlocked(ally.x,ally.y,target.x,target.y)){
       const angle=Math.atan2(gy-ally.y,gx-ally.x);
       if(companionAimReadiness(ally,angle,distance).ready){
@@ -18214,6 +18144,7 @@ function createSimulationPistolKit(weaponId='pistol'){
   };
 }
 function createSimulationEnemy(type,x,y,index,loadout=simulationControl){
+  const chosenStyle=combatStyleAllowed(loadout.combatStyle||'standard',loadout)?loadout.combatStyle||'standard':'standard';
   const enemy=createExtraMeleeDummy(x,y,`SIM-${index+1}`);
   // Backward-compatible single-firearm input is promoted to primary slot 1.
   const selected={primary1:loadout.primary1??loadout.firearm??'none',primary2:loadout.primary2??'none',
@@ -18306,7 +18237,7 @@ function createSimulationEnemy(type,x,y,index,loadout=simulationControl){
   const combat=systemActorState(enemy);
   combat.vest=SystemCombat.armor(ENEMY_BODY_ARMORS[loadout.bodyArmor]||null);
   combat.helmet=SystemCombat.armor(ENEMY_HEAD_ARMORS[loadout.headArmor]||null);
-  enemy.bodyArmorId=loadout.bodyArmor;enemy.headArmorId=loadout.headArmor;
+  enemy.bodyArmorId=loadout.bodyArmor;enemy.headArmorId=loadout.headArmor;enemy.combatStyle=chosenStyle;
   return enemy;
 }
 function ensureStandardSquadAlly(ally){
@@ -25021,6 +24952,61 @@ function updateSimulationEnemyReload(enemy,dt){
   return true;
 }
 
+function aiAllyInLine(actor,target){
+  if(!target||!actor||!Number.isFinite(target.x+target.y))return null;
+  const dx=target.x-actor.x,dy=target.y-actor.y,len=Math.hypot(dx,dy);
+  if(len<1)return null;
+  const ux=dx/len,uy=dy/len,allies=teamSandbox.active
+    ?[...simulationEnemies,...squadAllies,player]
+    :actor.isAlly?[...squadAllies,player]:simulationEnemies;
+  for(const other of allies){
+    if(other===actor||other===target||other.hp<=0||!actorCanReceiveHit(other))continue;
+    if(teamSandbox.active?other.battleTeam!==actor.battleTeam:!!other.isAlly!==!!actor.isAlly)continue;
+    const along=(other.x-actor.x)*ux+(other.y-actor.y)*uy;
+    if(along<12||along>len-8)continue;
+    const sideways=Math.abs((other.x-actor.x)*uy-(other.y-actor.y)*ux);
+    if(sideways<(other.r||SUBJECT_OCCLUDER_RADIUS)+2)return other;
+  }
+  return null;
+}
+const COMBAT_STYLES={standard:'Standard',marksman:'Marksman',assault:'Assault',deathWish:'Death-Wish',berserker:'Berserker',maggot:'Maggot',fuckingMaggot:'Fucking Maggot'};
+function combatStyle(actor){return actor.combatStyle||'standard';}
+function combatStyleAllowed(style,spec){
+  if(style==='deathWish')return spec.melee!=='none'&&['primary1','primary2','sidearm'].every(key=>!spec[key]||spec[key]==='none');
+  const ids=[spec.primary1,spec.primary2,spec.sidearm].filter(id=>id&&id!=='none');
+  if(style==='marksman')return !ids.some(id=>['shotgun','sawedOff','pumpShotgun','semiShotgun','drumShotgun','smg','smg9'].includes(id));
+  if(style==='berserker')return !ids.some(id=>WEAPON_BY_ID[id]?.sniper||WEAPON_BY_ID[id]?.grenadeLauncher);
+  return true;
+}
+function aiSprintingFire(actor){return ['assault','berserker'].includes(combatStyle(actor));}
+function aiFormationSteer(actor){
+  if(lightingTime<(actor.formationRefreshAt||0))return actor.formationSteer||{x:0,y:0};
+  const members=teamSandbox.active?[...simulationEnemies,...squadAllies,player]:actor.isAlly?[...squadAllies,player]:simulationEnemies;
+  let x=0,y=0;
+  for(const ally of members){
+    if(ally===actor||ally.hp<=0||(teamSandbox.active?ally.battleTeam!==actor.battleTeam:!!ally.isAlly!==!!actor.isAlly))continue;
+    const dx=actor.x-ally.x,dy=actor.y-ally.y,dist=Math.hypot(dx,dy);
+    if(dist>115||dist<.01)continue;
+    if(dist<54){const force=(54-dist)/54;x+=dx/dist*force;y+=dy/dist*force;}
+    const target=ally.combatTarget||ally.targetRef;
+    if(!target||target.hp<=0||ally.meleeEquipped)continue;
+    const tx=target.x-ally.x,ty=target.y-ally.y,length=Math.hypot(tx,ty);
+    if(length<1)continue;
+    const along=((actor.x-ally.x)*tx+(actor.y-ally.y)*ty)/length;
+    const cross=(dx*ty-dy*tx)/length;
+    if(along>8&&along<length&&Math.abs(cross)<31){
+      const direction=Math.sign(cross)||actor.strafeDirection||1;
+      x+=-ty/length*direction*.7;y+=tx/length*direction*.7;
+    }
+  }
+  actor.formationSteer={x,y};actor.formationRefreshAt=lightingTime+.12;
+  return actor.formationSteer;
+}
+function aiCanFire(actor,target){
+  if(['fuckingMaggot','deathWish'].includes(combatStyle(actor)))return false;
+  if(combatStyle(actor)==='marksman'&&target&&(actor.hp>=actor.maxHp*.5||Math.hypot(target.x-actor.x,target.y-actor.y)>220)&&!aiHeadCursorOnTarget(actor,target))return false;
+  return combatStyle(actor)==='maggot'||!aiAllyInLine(actor,target);
+}
 function simulationShotClear(enemy,angle,distance){
   // Preview the same solid hit as a moving round, without damaging panes during aim.
   const reach=inWinterWorld()
@@ -25030,16 +25016,13 @@ function simulationShotClear(enemy,angle,distance){
 }
 function fireSimulationEnemyPistol(enemy){
   const state=enemy.pistolState;
+  if(!aiCanFire(enemy,enemy.combatTarget||player))return false;
   if(teamSandbox.active&&(!enemy.combatTarget||enemy.combatTarget.battleTeam===enemy.battleTeam))return false;
   if(enemy.isAlly&&(!enemy.combatTarget||enemy.combatTarget.isAlly||
     enemy.combatTarget===player&&!(teamSandbox.active&&player.battleTeam==='red')))return false;
   if(!enemy.armed||enemy.hp<=0||(enemy.combatTarget||player).hp<=0||!state||state.reloading||
-    flashAimBlocked(enemy)||((enemy.sprintBlend||0)>.12&&!enemy.grenadeEscape?.hipFire)||
+    flashAimBlocked(enemy)||((enemy.sprintBlend||0)>.12&&!enemy.grenadeEscape?.hipFire&&!aiSprintingFire(enemy))||
     shouldEnemyHoldFire(enemy.combatTarget||player,enemy))return false;
-  if(isDoubleBarrelId(state.weaponId)){
-    const target=enemy.combatTarget||player;
-    if(!doubleBarrelFireRange(enemy,target,Math.hypot(target.x-enemy.x,target.y-enemy.y)))return false;
-  }
   if(ahSemiRifleFollowupPending(enemy,enemy.combatTarget))return false;
   if(enemy.combatTarget&&simulationEnemyFarHeadBurst(enemy,enemy.combatTarget,
     Math.hypot(enemy.combatTarget.x-enemy.x,enemy.combatTarget.y-enemy.y))&&
@@ -25050,7 +25033,7 @@ function fireSimulationEnemyPistol(enemy){
   if(def.plasma?state.hydrogen<5:!state.chamberRound)return false;
   // Class accuracy becomes a stable floor on the same bloom value used by the player rig.
   state.accuracyBloom=Math.max(state.accuracyBloom||0,
-    def.accuracyBase*Math.max(0,enemy.enemyType.accuracyScale-1),enemy.closeCombatSpread||0);
+    def.accuracyBase*Math.max(0,enemy.enemyType.accuracyScale-1)*(combatStyle(enemy)==='maggot'?2:1),enemy.closeCombatSpread||0);
   const deferredStart=guardDeferredPlasmaHits.length;
   const fired=withGuardWeaponContext(enemy,()=>firePistol(isDoubleBarrelId(def.id)?state.shotgunNextBarrel:null,
     enemy.isAlly?'ally':'enemy',enemy));
@@ -25274,7 +25257,7 @@ function updateSimulationAIAimCursor(enemy,target,dt){
     flashDisorientation<.15&&(motion<.58||quickSemiSequence&&!openingBodyShot||farHeadBurst)&&
     (enemy.sprintBlend||0)<.42&&
     (enemy.aiBodyLock||0)>=(quickSemiSequence?.08:profile.bodyLock);
-  enemy.aiHeadProgress=openingBodyShot?0:clamp((enemy.aiHeadProgress||0)+
+  enemy.aiHeadProgress=combatStyle(enemy)==='assault'||combatStyle(enemy)==='maggot'?0:openingBodyShot?0:clamp((enemy.aiHeadProgress||0)+
     (stableEnough?(quickSemiSequence?(enemy.enemyKind==='superSoldier'?3.3:2.7):
       farHeadBurst?(enemy.enemyKind==='riot'?1.5:enemy.enemyKind==='incompleteSuper'?1.9:2.3):
       profile.headRise):-1.75)*dt,0,1);
@@ -25470,7 +25453,7 @@ function scheduleSimulationEnemyNextShot(enemy,distance,def){
 }
 
 function simulationEnemyAimReadiness(enemy,targetAngle,closeCombat=false,distantCombat=false,distance=Infinity){
-  const hipFire=enemy.grenadeEscape?.hipFire&&enemy.adsBlend===0;
+  const hipFire=(enemy.grenadeEscape?.hipFire||aiSprintingFire(enemy))&&enemy.adsBlend===0;
   if(flashAimBlocked(enemy)||((enemy.sprintBlend||0)>.12&&!hipFire))
     return{ready:false,weaponError:Infinity,bodyError:Infinity,adsReady:false};
   const renderedFireAngle=withGuardWeaponContext(enemy,()=>{
@@ -25761,6 +25744,10 @@ function moveSimulationEnemyWithRecovery(enemy,dx,dy,dt){
 }
 
 function updateSuperMeleeChoice(enemy,sees,distance,dt){
+  if(['deathWish','berserker'].includes(combatStyle(enemy))&&enemy.loadout?.melee!=='none'){
+    if(enemy.equipmentTransition)return enemy.equipmentTransition.melee;
+    if(combatStyle(enemy)==='deathWish'||enemy.berserkerTarget?.hp>0)return enemy.meleeEquipped;
+  }
   if(!isSuperPhysiology(enemy)||!enemy.loadout?.melee||enemy.loadout.melee==='none')return false;
   enemy.meleeSwitchHold=Math.max(0,(enemy.meleeSwitchHold||0)-dt);
   enemy.meleeLostSight=sees?0:(enemy.meleeLostSight||0)+dt;
@@ -25789,6 +25776,9 @@ function chooseSimulationEnemyBehavior(enemy,seesPlayer,distance,investigating){
 
 function simulationEnemySprintIntent(enemy,distance,searchDistance,distantCombat){
   if(enemy.meleeStun>0||enemy.pistolMeleeAttack||enemy.meleeAttack)return false;
+  const style=combatStyle(enemy);
+  if(style==='marksman'||style==='maggot'||style==='fuckingMaggot')return false;
+  if(style==='deathWish'||style==='berserker'||style==='assault')return distance>34;
   if(enemy.behavior==='pursue')return (!enemy.armed||enemy.meleeEquipped||enemy.equipmentTransition?.melee)&&distance>(isSuperPhysiology(enemy)?30:76);
   if(distantCombat)return false;
   if(enemy.behavior==='search')return searchDistance>250&&enemy.visualMemory>0;
@@ -25797,7 +25787,9 @@ function simulationEnemySprintIntent(enemy,distance,searchDistance,distantCombat
 function updateSimulationEnemyStance(enemy,dt,seesPlayer,distance,heardDistance,distantCombat,closeCombat,searching){
   // A previous pursue/search decision can survive until the next perception tick.
   const meleeChase=!enemy.armed||enemy.meleeEquipped||enemy.equipmentTransition?.melee;
-  const wantsSprint=seesPlayer&&meleeChase
+  const aggressive=aiSprintingFire(enemy)||combatStyle(enemy)==='deathWish';
+  const wantsSprint=['marksman','maggot','fuckingMaggot'].includes(combatStyle(enemy))?false:
+    aggressive&&seesPlayer?simulationEnemySprintIntent(enemy,distance,heardDistance,distantCombat):seesPlayer&&meleeChase
     ?distance>(isSuperPhysiology(enemy)?30:76)&&!(enemy.meleeStun>0||enemy.pistolMeleeAttack||enemy.meleeAttack)
     :!(seesPlayer&&!meleeChase)&&simulationEnemySprintIntent(enemy,distance,heardDistance,distantCombat);
   if(meleeChase)enemy.adsBlend=0;
@@ -26325,7 +26317,7 @@ function updateGrenadeEscapeFire(actor,target,dt){
   if(actor.equipmentTransition||actor.magazinePickup?.active||actor.aiGunMeleeBusy)return;
   maintainCompanionWeapon(actor,false);
   const state=actor.weaponState,def=WEAPON_BY_ID[state.weaponId];
-  if(!def||!doubleBarrelFireRange(actor,target,distance)||actor.equipmentTransition||state.reloading||!companionLoaded(actor)||
+  if(!def||!aiCanFire(actor,target)||actor.equipmentTransition||state.reloading||!companionLoaded(actor)||
     actor.reactionTimer>0||def.grenadeLauncher&&distance<=155||
     (actor.isAlly&&!actor.standardAllyAI?actor.shotCooldown>0||actor.burstRest>0:actor.fireTimer>0)||
     !simulationEnemyAimReadiness(actor,angle,distance<270,distance>390,distance).ready||
@@ -26570,7 +26562,7 @@ function updateSimulationEnemies(frameDt){
       }
       enemy.senseTimer=.11+Math.random()*.09;
     }
-    doubleBarrelFireRange(enemy,seesPlayer?opponent:null,distance);
+    
     enemy.reactionTimer=Math.max(0,(enemy.reactionTimer||0)-dt*actionScale);
     enemy.heardTimer=Math.max(0,(enemy.heardTimer||0)-dt);
     enemy.visualMemory=Math.max(0,(enemy.visualMemory||0)-dt);
@@ -26599,6 +26591,10 @@ function updateSimulationEnemies(frameDt){
     // Perception, wound timers and knockback keep using real time.
     dt=frameDt*actionScale;
     if(updateFacilitySurvival(enemy,dt,opponent,seesPlayer))continue;
+    if(combatStyle(enemy)==='fuckingMaggot'){
+      enemy.aiBurstRemaining=0;enemy.sprinting=false;enemy.sprintBlend=0;enemy.adsBlend=0;
+      stopLocomotion(enemy);continue;
+    }
     if(enemy.enemyType.passiveFollower){
       // Perception and pathfinding are shared; weapon scavenging and all combat are excluded.
       const remembered=(enemy.visualMemory>0||enemy.alertMemory>0)&&Number.isFinite(enemy.lastSeenX)&&Number.isFinite(enemy.lastSeenY);
@@ -26677,7 +26673,7 @@ function updateSimulationEnemies(frameDt){
       refreshSimulationMovementIntent(enemy);
     }
     enemy.hesitation=Math.max(0,(enemy.hesitation||0)-dt);
-    const combatDistance=distance+(aiUsesShotgun(enemy)?100:0);
+    const combatDistance=distance;
     const closeCombat=seesPlayer&&combatDistance<270;
     const distantCombat=seesPlayer&&combatDistance>390;
     const searching=enemy.behavior==='search';
@@ -26711,18 +26707,24 @@ function updateSimulationEnemies(frameDt){
       if(!route.waiting)moveSimulationEnemyWithRecovery(enemy,(forwardX+sideX)/length*baseSpeed*dt,(forwardY+sideY)/length*baseSpeed*dt,dt);
       moved=Math.hypot(enemy.x-beforeX,enemy.y-beforeY);
     }else if(allowCombatMove&&!pressingMelee&&enemy.armed&&seesPlayer&&(!enemy.pistolState?.reloading||enemy.tacticalRetreat)&&!enemy.pistolMeleeAttack){
-      const baseSpeed=simulationEnemyMovementSpeed(enemy,'armed',false);
+      const baseSpeed=simulationEnemyMovementSpeed(enemy,'armed',!!sprintTarget);
       const weave=Math.sin(enemy.scanPhase*2.7+enemy.weaveSeed)*.18;
-      const lateral=0;
+      const blockedAlly=aiAllyInLine(enemy,opponent);
+      const side=blockedAlly?(blockedAlly.x-enemy.x)*-Math.sin(targetAngle)+(blockedAlly.y-enemy.y)*Math.cos(targetAngle):0;
+      const lateral=blockedAlly?(Math.sign(-side)||enemy.strafeDirection||1)*.7:0;
       const tangentX=-Math.sin(targetAngle)*lateral;
       const tangentY=Math.cos(targetAngle)*lateral;
+      const formation=aiFormationSteer(enemy);
       const rangeCorrection=enemy.tacticalRetreat||
         (enemy.weaponState?.weaponId==='grenadeLauncher'&&distance<170)?-1.1:
         closeCombat&&!isSuperPhysiology(enemy)?-smoothStep01(clamp((190-distance)/130,0,1)):0;
-      const radial=aiUsesShotgun(enemy)&&!enemy.tacticalRetreat?shotgunRadial(distance):rangeCorrection<0?-.35:
+      const style=combatStyle(enemy);
+      const approach=style==='assault'?170:style==='berserker'?120:220;
+      const radial=style==='maggot'&&distance<320?-.55:rangeCorrection<0&&distance<approach?-.35:
+        (style==='assault'||style==='berserker')&&distance>approach?.85:
         !['researcher','guard','soldier'].includes(enemy.enemyKind)&&distance>220?.35:0;
-      const mx=tangentX+Math.cos(targetAngle)*radial;
-      const my=tangentY+Math.sin(targetAngle)*radial;
+      const mx=tangentX+Math.cos(targetAngle)*radial+formation.x;
+      const my=tangentY+Math.sin(targetAngle)*radial+formation.y;
       const length=Math.max(1,Math.hypot(mx,my));
       const beforeX=enemy.x,beforeY=enemy.y;
       // 장거리 완전 정조준 중에는 절대 뛰지 않고, 느린 조준 보행만 한다.
@@ -26785,16 +26787,16 @@ function updateSimulationEnemies(frameDt){
     if(enemy.lastShotAge>.46)enemy.rapidShotCount=0;
     const enemyWeaponDef=WEAPON_BY_ID[enemy.pistolState?.weaponId]||WEAPON_BY_ID.pistol;
     enemy.accuracyBloom=Math.max(0,enemy.accuracyBloom-
-      enemyWeaponDef.bloomRecovery*1.35*dt);
+      enemyWeaponDef.bloomRecovery*(combatStyle(enemy)==='maggot'?.675:1.35)*dt);
     enemy.fireTimer-=dt;
     if(!seesPlayer){enemy.aiBurstRemaining=0;enemy.aiFireBand='idle';}
     else if(enemy.aiCatchup){enemy.aiBurstRemaining=0;enemy.aiFireBand='catchup';}
     const aimReady=simulationEnemyAimReadiness(enemy,targetAngle,closeCombat,distantCombat,distance).ready;
-    const sprintAimReady=(enemy.sprintBlend||0)<=.12;
+    const sprintAimReady=(enemy.sprintBlend||0)<=.12||aiSprintingFire(enemy);
     if(enemy.equipmentTransition)continue;
     if(enemy.weaponState)maintainCompanionWeapon(enemy,!seesPlayer&&(enemy.visualMemory||0)<=0&&(enemy.heardTimer||0)<=0);
     if(enemy.equipmentTransition)continue;
-    if(enemy.armed&&seesPlayer&&!shouldEnemyHoldFire(opponent,enemy)&&(enemy.reactionTimer||0)<=0&&!enemy.pistolState?.reloading&&!enemy.pistolMeleeAttack&&sprintAimReady&&aimReady&&
+    if(enemy.armed&&seesPlayer&&aiCanFire(enemy,opponent)&&!shouldEnemyHoldFire(opponent,enemy)&&(enemy.reactionTimer||0)<=0&&!enemy.pistolState?.reloading&&!enemy.pistolMeleeAttack&&sprintAimReady&&aimReady&&
       enemy.fireTimer<=0&&simulationShotClear(enemy,targetAngle,distance)){
       const fired=fireSimulationEnemyPistol(enemy);
       if(fired)enemy.fireTimer=scheduleSimulationEnemyNextShot(enemy,distance,enemyWeaponDef);
@@ -31653,7 +31655,7 @@ const teamField=(key,label,values,initial)=>{
     let selected=initial;
     const buttons=new Map();
     const model={buttons,get value(){return selected;},set value(v){selected=v;for(const [id,b] of buttons){const active=String(id)===String(v);b.style.background=active?'#596044':'#263638';b.style.borderColor=active?'#edd486':'#566763';b.setAttribute('aria-pressed',String(active));}}};
-    for(const [value,name] of values){const option=document.createElement('button');option.type='button';option.textContent=`${name} · 군비 ${teamEquipmentCost(key,value)}`;option.style.cssText='min-height:40px;padding:9px;text-align:left;background:#263638;color:#eee;border:2px solid #566763;cursor:pointer';option.onclick=()=>{model.value=value;commitTeamEquipmentSelection();};buttons.set(value,option);choices.append(option);}
+    for(const [value,name] of values){const option=document.createElement('button');option.type='button';option.textContent=key==='combatStyle'?name:`${name} · 군비 ${teamEquipmentCost(key,value)}`;option.style.cssText='min-height:40px;padding:9px;text-align:left;background:#263638;color:#eee;border:2px solid #566763;cursor:pointer';option.onclick=()=>{model.value=value;commitTeamEquipmentSelection();};buttons.set(value,option);choices.append(option);}
     model.value=initial;wrapper.append(choices);teamInputs[key]=model;
   }else{
     const row=document.createElement('div');row.style.cssText='display:flex;align-items:center;gap:10px';
@@ -31679,6 +31681,7 @@ const teamField=(key,label,values,initial)=>{
 teamInputs.typeIndex={value:0};
 teamField('hp','체력',null,500);
 teamField('defense','기본 방어력',null,0);
+teamField('combatStyle','전투 AI',Object.entries(COMBAT_STYLES).map(([id,name])=>[id,name]),'standard');
 teamField('bodyArmor','몸 방어구',ENEMY_BODY_ARMOR_IDS.map(id=>[id,enemyArmorLabel(id)]),'none');
 teamField('headArmor','머리 방어구',ENEMY_HEAD_ARMOR_IDS.map(id=>[id,enemyArmorLabel(id,true)]),'none');
 for(const key of ['primary1','primary2'])teamField(key,key==='primary1'?'주무기 1':'주무기 2',ENEMY_PRIMARY_IDS.map(id=>[id,id==='none'?'없음':localizedWeaponName(id)]),key==='primary1'?'assaultRifle':'none');
@@ -31784,6 +31787,13 @@ function commitTeamEquipmentSelection(){
   const spec={...simulationSpecification(),typeIndex:index==='player'?5:index,
     hp:index==='player'?clamp(Number(teamInputs.hp.value),100,10000):base.hp,
     defense:index==='player'?clamp(Number(teamInputs.defense.value),0,200):base.defense};
+  if(index!=='player'&&!combatStyleAllowed(spec.combatStyle,spec)){
+    teamFieldHint.textContent='선택한 전투 AI에 사용할 수 없는 장비입니다. 무장을 바꾼 뒤 다시 저장하세요.';
+    const previous=selectedTeamPlacementSpec();
+    for(const [key,input] of Object.entries(teamInputs))if(previous[key]!==undefined)input.value=previous[key];
+    teamFormToControl();
+    return;
+  }
   if(index==='player'){spec.isPlayer=true;saveTeamPlayerSpec(spec);}
   else teamSandbox.slots[index]=spec;
   refreshTeamUnitCost(index);
